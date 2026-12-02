@@ -25,6 +25,12 @@
       "ignoreUnstable": false
     },
     {
+      "description": "gopenpgp v3 is a different API (new module path), and the vendored go-proton-api still imports v2, so a v3 bump only adds an unused module and a green check that proves nothing (see #71). Revisit when go-proton-api requires v3.",
+      "matchPackageNames": ["github.com/ProtonMail/gopenpgp/v2"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
+    },
+    {
       "description": "gluon is tracked by dev pseudo-version, like go-proton-api: its newest tag, v0.17.0, sorts higher than the pseudo-version and is older code.",
       "matchPackageNames": ["github.com/ProtonMail/gluon"],
       "matchUpdateTypes": ["major", "minor", "patch"],
