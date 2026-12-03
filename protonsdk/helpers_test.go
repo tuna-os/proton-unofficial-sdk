@@ -146,3 +146,32 @@ func TestHeaderRowNamesTheSenderChecks(t *testing.T) {
 		})
 	}
 }
+
+func TestHeaderValueMatchesNamesCaseInsensitivelyAndSkipsEmptyRows(t *testing.T) {
+	headers := proton.Headers{Values: map[string][]string{
+		"Content-Id":  {"<logo@example.com>", "<second@example.com>"},
+		"X-Empty":     {},
+		"X-Only-Case": {"kept"},
+	}}
+	cases := []struct {
+		name, header, want string
+	}{
+		{"exact case", "Content-Id", "<logo@example.com>"},
+		{"lower case", "content-id", "<logo@example.com>"},
+		{"upper case", "CONTENT-ID", "<logo@example.com>"},
+		{"first value only", "content-id", "<logo@example.com>"},
+		{"header with no values", "x-empty", ""},
+		{"absent header", "x-missing", ""},
+		{"other header is not mixed in", "x-only-case", "kept"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := headerValue(headers, tc.header); got != tc.want {
+				t.Fatalf("headerValue(%q) = %q, want %q", tc.header, got, tc.want)
+			}
+		})
+	}
+	if got := headerValue(proton.Headers{}, "content-id"); got != "" {
+		t.Fatalf("headerValue on zero Headers = %q, want empty", got)
+	}
+}
