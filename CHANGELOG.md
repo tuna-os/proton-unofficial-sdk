@@ -4,6 +4,18 @@ All notable changes to this project are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/) (0.x: the API may still change).
 
+## [Unreleased]
+
+### Added
+
+- Header rows (`sync`, `changes`, `search`, `message`) have `sender_checks`:
+  the names of the flags Proton's server set about the sender and the
+  content of a mail (`dmarc_pass`, `spf_fail`, `dkim_fail`, `dmarc_fail`,
+  `ham_manual`, `phishing_auto`, `phishing_manual`). They were dropped, so
+  a caller could not warn about a mail whose sender failed DMARC or that
+  Proton flagged as phishing. `ProtonMailHeader.senderChecks` is the Kotlin
+  field.
+
 ## [0.1.4] - 2026-11-24
 
 ### Changed

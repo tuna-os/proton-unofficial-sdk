@@ -60,6 +60,14 @@ public data class ProtonMailHeader(
     @SerialName("is_unread") public val isUnread: Boolean,
     /** Arrived end-to-end encrypted. */
     public val confidential: Boolean,
+    /**
+     * What Proton's server found about the sender and the content, as the names of its flags that
+     * are set: `dmarc_pass`, `spf_fail`, `dkim_fail`, `dmarc_fail`, `ham_manual` (the user called
+     * the mail legitimate), `phishing_auto`, `phishing_manual`. Empty when it found nothing. A mail
+     * with `dmarc_fail` may not be from [sender]; one with `phishing_auto` and no `ham_manual` was
+     * flagged as phishing.
+     */
+    @SerialName("sender_checks") public val senderChecks: List<String> = emptyList(),
     /** The original Message-ID, without angle brackets. */
     @SerialName("message_id") public val messageId: String = "",
     @SerialName("label_ids") public val labelIds: List<String> = emptyList(),

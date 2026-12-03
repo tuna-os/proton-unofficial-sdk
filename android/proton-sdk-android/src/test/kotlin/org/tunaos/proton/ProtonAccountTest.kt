@@ -56,7 +56,8 @@ internal fun JsonObject.refreshToken(): String =
 
 class ProtonAccountTest {
     private val header = """{"id":"m1","subject":"Hi","date_ms":1762500000000,"sender":{"name":"Bob","address":"bob@example.com"},
-        "recipient":null,"is_unread":true,"confidential":true,"message_id":"abc@example.com","label_ids":["0","5"],
+        "recipient":null,"is_unread":true,"confidential":true,"sender_checks":["dkim_fail","dmarc_fail"],
+        "message_id":"abc@example.com","label_ids":["0","5"],
         "is_starred":false,"is_draft":false,"has_attachments":true,"size":2048}"""
 
     @Test
@@ -90,6 +91,7 @@ class ProtonAccountTest {
         assertNull(message.recipient)
         assertTrue(message.isUnread && message.confidential && message.hasAttachments)
         assertEquals(listOf("0", "5"), message.labelIds)
+        assertEquals(listOf("dkim_fail", "dmarc_fail"), message.senderChecks)
 
         val request = transport.requests[0]
         assertEquals(1, request.getValue("version").jsonPrimitive.int)

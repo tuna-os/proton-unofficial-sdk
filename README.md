@@ -348,7 +348,19 @@ Header row (the Tuta shape plus what Proton metadata gives for free):
 `id`, `subject`, `date_ms`, `sender` `{name, address}`, `recipient` (first
 To, else Cc, else Bcc, or `null`), `is_unread`, `confidential` (arrived
 end-to-end encrypted), `message_id` (original Message-ID without `<>`),
-`label_ids`, `is_starred`, `is_draft`, `has_attachments`, `size`.
+`label_ids`, `is_starred`, `is_draft`, `has_attachments`, `size`,
+`sender_checks`.
+
+`sender_checks` is what Proton's server found about the sender and the
+content of the mail: the names of its flags that are set, out of
+`dmarc_pass`, `spf_fail`, `dkim_fail`, `dmarc_fail`, `ham_manual` (the
+user called the mail legitimate), `phishing_auto` and `phishing_manual`.
+The list is empty when the server found nothing. A mail with `dmarc_fail`
+may not be from the address in `sender`, and a mail with `phishing_auto`
+and no `ham_manual` was flagged as phishing, so warn the reader about
+both. Take the verdict from this field, not from an
+`Authentication-Results` line in the MIME: a sender can write such a line
+too.
 
 Listing pages by keyset (`EndID`), so mail arriving mid-walk cannot shift
 a page and hide a message from the `all_ids` snapshot. `offset` pages are
@@ -727,8 +739,8 @@ Per-id outcome codes (`mark_read`, `move`, `star`, `label`, `delete`):
   carries `key_pass` instead of Tuta's `encrypted_passphrase_key`.
 - `sync` adds `cursor`, `since`, `next_cursor`, `event_id` and `changes`;
   folder rows add `kind`, `total` and `unread`; header rows add
-  `message_id`, `label_ids`, `is_starred`, `is_draft`, `has_attachments`
-  and `size`. `offset` is optional (default 0); `all_ids` is `null` past
+  `message_id`, `label_ids`, `is_starred`, `is_draft`, `has_attachments`,
+  `size` and `sender_checks`. `offset` is optional (default 0); `all_ids` is `null` past
   10 000 messages.
 - `message` returns the finished RFC 5322 message (`mime`, base64) instead
   of Tuta's `html` / `headers` / `to` / `cc` / `reply_to` pieces, and its
