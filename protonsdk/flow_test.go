@@ -158,6 +158,10 @@ func TestSyncListsFoldersPagesAndTheIDSnapshot(t *testing.T) {
 	if labels := header["label_ids"].([]any); !slices.Contains(labels, any(proton.InboxLabel)) {
 		t.Fatalf("label_ids = %v", labels)
 	}
+	// A mail the server found nothing about still says so with a list.
+	if checks, ok := header["sender_checks"].([]any); !ok || len(checks) != 0 {
+		t.Fatalf("sender_checks = %#v, want an empty list", header["sender_checks"])
+	}
 	roles := map[string]string{}
 	for _, row := range got["folders"].([]any) {
 		folder := row.(map[string]any)

@@ -2,8 +2,11 @@ package protonsdk
 
 import (
 	"net/mail"
+	"slices"
 	"strings"
 	"testing"
+
+	proton "github.com/ProtonMail/go-proton-api"
 )
 
 func TestFolderNameTrimsAndBoundsByRunes(t *testing.T) {
@@ -112,6 +115,33 @@ func TestHTMLToTextKeepsTheBodyAfterAnUnclosedHead(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := htmlToText(tc.in); got != tc.want {
 				t.Fatalf("htmlToText(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+// A caller can only warn about a spoofed sender or a phishing mail when the
+// header row says what Proton's server found.
+func TestHeaderRowNamesTheSenderChecks(t *testing.T) {
+	cases := []struct {
+		name  string
+		flags proton.MessageFlag
+		want  []string
+	}{
+		{"nothing found", proton.MessageFlagReceived | proton.MessageFlagE2E | proton.MessageFlagOpened, []string{}},
+		{"authenticated", proton.MessageFlagReceived | proton.MessageFlagDMARCPass, []string{"dmarc_pass"}},
+		{"spoofed sender", proton.MessageFlagReceived | proton.MessageFlagDMARCFail | proton.MessageFlagDKIMFail | proton.MessageFlagSPFFail,
+			[]string{"spf_fail", "dkim_fail", "dmarc_fail"}},
+		{"flagged as phishing", proton.MessageFlagReceived | proton.MessageFlagPhishingAuto, []string{"phishing_auto"}},
+		{"phishing the user called legitimate", proton.MessageFlagPhishingAuto | proton.MessageFlagHamManual, []string{"ham_manual", "phishing_auto"}},
+		{"reported by the user", proton.MessageFlagPhishingManual, []string{"phishing_manual"}},
+		{"spam is in the labels, not here", proton.MessageFlagSpamAuto | proton.MessageFlagSpamManual, []string{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := headerRow(proton.MessageMetadata{Flags: tc.flags})["sender_checks"].([]string)
+			if !ok || got == nil || !slices.Equal(got, tc.want) {
+				t.Fatalf("sender_checks = %#v, want %#v", got, tc.want)
 			}
 		})
 	}

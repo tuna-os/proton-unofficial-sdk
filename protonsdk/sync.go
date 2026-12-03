@@ -295,8 +295,38 @@ func refreshChanges() map[string]any {
 	return map[string]any{"refresh": true, "more": false, "deleted": []string{}, "updated": []map[string]any{}}
 }
 
+// senderCheckNames are the flags in which Proton's server records what it
+// found out about a received mail's sender and content, in bit order. The
+// spam flags are not here: the Spam folder id in label_ids says so already.
+var senderCheckNames = []struct {
+	flag proton.MessageFlag
+	name string
+}{
+	{proton.MessageFlagDMARCPass, "dmarc_pass"},
+	{proton.MessageFlagSPFFail, "spf_fail"},
+	{proton.MessageFlagDKIMFail, "dkim_fail"},
+	{proton.MessageFlagDMARCFail, "dmarc_fail"},
+	{proton.MessageFlagHamManual, "ham_manual"},
+	{proton.MessageFlagPhishingAuto, "phishing_auto"},
+	{proton.MessageFlagPhishingManual, "phishing_manual"},
+}
+
+// senderChecks names the sender and content verdicts set in flags. Without
+// them a caller shows a mail whose From failed DMARC, or that Proton flagged
+// as phishing, exactly like any other.
+func senderChecks(flags proton.MessageFlag) []string {
+	checks := []string{}
+	for _, check := range senderCheckNames {
+		if flags.Has(check.flag) {
+			checks = append(checks, check.name)
+		}
+	}
+	return checks
+}
+
 // headerRow is the Tuta helper's header shape plus what Proton's metadata
-// offers for free: the original Message-ID, label ids, star, attachments.
+// offers for free: the original Message-ID, label ids, star, attachments,
+// and the server's sender checks.
 func headerRow(meta proton.MessageMetadata) map[string]any {
 	var recipient any
 	for _, list := range [][]*mailAddress{toMail(meta.ToList), toMail(meta.CCList), toMail(meta.BCCList)} {
@@ -321,6 +351,7 @@ func headerRow(meta proton.MessageMetadata) map[string]any {
 		"recipient":       recipient,
 		"is_unread":       bool(meta.Unread),
 		"confidential":    meta.Flags.Has(proton.MessageFlagE2E),
+		"sender_checks":   senderChecks(meta.Flags),
 		"message_id":      meta.ExternalID,
 		"label_ids":       labels,
 		"is_starred":      meta.Starred(),
