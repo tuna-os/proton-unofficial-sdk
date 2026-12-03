@@ -2,7 +2,7 @@
 # wrapper's first consumer, so the two resolve to the same libraries.
 [versions]
 androidGradlePlugin = "9.5.3"
-kotlin = "2.4.21"
+kotlin = "2.5.0"
 kotlinxCoroutines = "1.11.0"
 kotlinxSerialization = "1.13.0"
 junit = "4.13.2"
