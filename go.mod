@@ -14,7 +14,7 @@ require (
 	github.com/emersion/go-message v0.18.2
 	github.com/go-resty/resty/v2 v2.17.2
 	github.com/sirupsen/logrus v1.10.2
-	golang.org/x/mobile v0.0.0-20261117202452-47699113848a
+	golang.org/x/mobile v0.0.0-20261202152028-1141fba19917
 	golang.org/x/net v0.63.0
 )
 
