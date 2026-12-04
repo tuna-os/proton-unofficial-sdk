@@ -885,6 +885,11 @@ Hylki builds the helper from a submodule, offline, from `vendor/`:
   higher but is different code: it has no forwarding keys and no limit on
   how much an incoming message may decompress to. Do not accept it as an
   update.
+- Renovate does not merge its own updates to the `github.com/ProtonMail/`
+  modules (go-proton-api, gluon, gopenpgp, go-crypto and the modules they
+  pull in). Its other updates merge once the checks are green; these wait
+  for a reader, because the tests run against an in-process server and
+  cannot tell one build of these libraries from another.
 - `golang.org/x/mobile` is required (through the build-tagged `tools.go`)
   at the version the build image's gomobile and gobind come from, so the
   generator and the `bind/seq` runtime always match. Minimum version

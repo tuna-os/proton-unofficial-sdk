@@ -35,6 +35,11 @@
       "matchPackageNames": ["github.com/ProtonMail/gluon"],
       "matchUpdateTypes": ["major", "minor", "patch"],
       "enabled": false
+    },
+    {
+      "description": "Renovate opens updates to the ProtonMail modules but never merges them itself. They hold the OpenPGP and protocol code, and green checks have missed a bad swap before, so a person or a reviewer reads each one (see #59).",
+      "matchPackageNames": ["github.com/ProtonMail/**"],
+      "automerge": false
     }
   ]
 }
