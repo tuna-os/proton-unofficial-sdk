@@ -6,6 +6,8 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-05
+
 ### Added
 
 - Header rows (`sync`, `changes`, `search`, `message`) have `sender_checks`:
@@ -15,6 +17,11 @@ All notable changes to this project are listed here. The format follows
   a caller could not warn about a mail whose sender failed DMARC or that
   Proton flagged as phishing. `ProtonMailHeader.senderChecks` is the Kotlin
   field.
+
+### Changed
+
+- gluon and `golang.org/x/mobile` moved to newer commits. The Android
+  artifact is built with Kotlin 2.5.0 (was 2.4.21).
 
 ## [0.1.4] - 2026-11-24
 
