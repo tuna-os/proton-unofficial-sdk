@@ -4,7 +4,7 @@ github.com/Masterminds/semver/v3
 # github.com/ProtonMail/bcrypt v0.0.0-20211005172633-e235017c1baf
 ## explicit; go 1.17
 github.com/ProtonMail/bcrypt
-# github.com/ProtonMail/gluon v0.0.0-20261202093032-c8d0161faa69
+# github.com/ProtonMail/gluon v0.0.0-20261209085547-398213cbd161
 ## explicit; go 1.26.1
 github.com/ProtonMail/gluon/async
 github.com/ProtonMail/gluon/logging
