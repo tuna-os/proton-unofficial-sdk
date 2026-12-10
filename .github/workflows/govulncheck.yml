@@ -1,15 +1,20 @@
 name: govulncheck
 
-# Known-vulnerability scan of the Go code that ships in the AAR and the
-# helper: it fails when an advisory has a call path from protonsdk or cmd/.
-# The weekly run catches advisories published after the last merge.
+# Two checks, because both guard what a release carries:
+#
+# - the known-vulnerability scan of the Go code that ships in the AAR and
+#   the helper: it fails when an advisory has a call path from protonsdk or
+#   cmd/. The daily run catches advisories published after the last merge.
+# - the release check, on the daily run only: a security fix that is merged
+#   and in no release protects nobody who downloads the AAR or builds the
+#   helper from a tag.
 
 on:
   push:
     branches: [main]
   pull_request:
   schedule:
-    - cron: '17 5 * * 1'
+    - cron: '17 5 * * *'
   workflow_dispatch:
 
 permissions:
@@ -41,3 +46,39 @@ jobs:
         run: |
           GOFLAGS= go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
           "$(go env GOPATH)/bin/govulncheck" ./protonsdk/... ./cmd/...
+
+  unreleased-fixes:
+    name: security fixes waiting for a release
+    # Not on a push or a pull request: a fix that waits for a tag is not a
+    # fault of the change under test.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          # The check reads the history and the tags; it refuses a shallow
+          # clone.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch the release check
+        # The script and its tests live in tuna-os/gtk-office-suite
+        # (tools/release). The commit is pinned; move it by hand when the
+        # script changes there.
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: tuna-os/gtk-office-suite
+          ref: b0bff11b87e0166f70fcdc1d56ae620f90258675
+          path: .release-check
+          sparse-checkout: tools/release
+          persist-credentials: false
+
+      - name: Fail when a merged security fix has waited over 7 days for a release
+        # A fix counts when its title starts with `fix(security)`, or
+        # starts with `fix` and names an advisory (GO-2026-1234, GHSA-,
+        # CVE-). The script ignores case, so the Go advisory id is matched
+        # with its year: a bare `GO-` would also match `go-proton-api`.
+        run: |
+          python3 .release-check/tools/release/check_unreleased_security_fixes.py \
+            --subject '^fix(\(security\)|.*(GO-[0-9]{4}|GHSA|CVE)-)'
