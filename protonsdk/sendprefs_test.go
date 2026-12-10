@@ -196,6 +196,16 @@ func TestBuildSendPrefsRefusesWhatItCannotSend(t *testing.T) {
 			apiKeys: []proton.PublicKey{offered(t, other, activeKey), offered(t, pinned, retiredKey)},
 			want:    errPinnedKeyReplaced,
 		},
+		{
+			name: "a card that asks for encryption and declines untrusted keys, whose pinned key the key server replaced",
+			contact: proton.ContactSettings{
+				Encrypt:          ptrTo(true),
+				EncryptUntrusted: ptrTo(false),
+				Keys:             []*crypto.Key{pinned},
+			},
+			apiKeys: []proton.PublicKey{offered(t, other, activeKey)},
+			want:    errPinnedKeyReplaced,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -276,6 +286,55 @@ func TestBuildSendPrefsForAProtonRecipientPicksTheKey(t *testing.T) {
 			key:       first,
 		})
 	})
+}
+
+// A card's "do not encrypt to untrusted keys" speaks only for keys the card
+// does not pin. A pinned key the key server offers is one the user trusts,
+// so the message is encrypted to it and signed, as it is without that
+// setting.
+func TestBuildSendPrefsEncryptsToAnOfferedPinnedKeyWhenTheCardDeclinesUntrustedKeys(t *testing.T) {
+	pinned := prefsTestKey(t, "pinned")
+	other := prefsTestKey(t, "other")
+	tests := []struct {
+		name    string
+		contact proton.ContactSettings
+		apiKeys []proton.PublicKey
+	}{
+		{
+			name:    "the key server offers the pinned key",
+			contact: proton.ContactSettings{EncryptUntrusted: ptrTo(false), Keys: []*crypto.Key{pinned}},
+			apiKeys: []proton.PublicKey{offered(t, pinned, activeKey)},
+		},
+		{
+			name: "the card asks for encryption as well",
+			contact: proton.ContactSettings{
+				Encrypt:          ptrTo(true),
+				EncryptUntrusted: ptrTo(false),
+				Keys:             []*crypto.Key{pinned},
+			},
+			apiKeys: []proton.PublicKey{offered(t, pinned, activeKey)},
+		},
+		{
+			name:    "the key server offers another key before the pinned one",
+			contact: proton.ContactSettings{EncryptUntrusted: ptrTo(false), Keys: []*crypto.Key{pinned}},
+			apiKeys: []proton.PublicKey{offered(t, other, activeKey), offered(t, pinned, activeKey)},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := buildSendPrefs(tt.contact, proton.MailSettings{}, tt.apiKeys, rfc822.TextHTML, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkPrefs(t, got, wantPrefs{
+				encrypt:   true,
+				signature: proton.DetachedSignature,
+				scheme:    proton.PGPMIMEScheme,
+				mime:      rfc822.MultipartMixed,
+				key:       pinned,
+			})
+		})
+	}
 }
 
 func TestBuildSendPrefsForAnOutsideRecipientWithAKey(t *testing.T) {

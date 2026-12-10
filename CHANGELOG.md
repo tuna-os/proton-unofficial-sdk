@@ -6,6 +6,17 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `send`: a contact card that pins the recipient's key and also says not to
+  encrypt to untrusted keys no longer gets cleartext when the key the API
+  offers is the pinned one. The message is encrypted to that key and
+  signed, as for any pinned contact: the setting is about keys the card
+  does not pin. When such a card also asks for encryption and the API
+  offers only other keys, the send is refused (`send_failed`); it used to
+  go out in cleartext. A card that declines untrusted keys and does not
+  ask for encryption still gets cleartext when its pinned key was replaced.
+
 ## [0.1.5] - 2026-12-05
 
 ### Added

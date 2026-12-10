@@ -197,8 +197,13 @@ func (b *sendPrefsBuilder) setPGPSettings(vcard contactPrefs, apiKeys []proton.P
 		return nil
 	}
 	if usable := usableAPIKeys(apiKeys); len(usable) > 0 {
-		b.withEncrypt(vcard.encryptUntrusted)
-		if vcard.encryptUntrusted {
+		key, err := pickSendingKey(vcard, usable)
+		// "Do not encrypt to untrusted keys" speaks only for keys the card
+		// does not pin. A pinned key the API offers is one the user trusts,
+		// so it is encrypted to like any other pinned key.
+		encrypt := vcard.encryptUntrusted || (err == nil && len(vcard.keys) > 0)
+		b.withEncrypt(encrypt)
+		if encrypt {
 			b.withSign(true)
 		} else if vcard.isSignSet {
 			b.withSign(vcard.sign)
@@ -212,10 +217,10 @@ func (b *sendPrefsBuilder) setPGPSettings(vcard contactPrefs, apiKeys []proton.P
 		case pgpInline:
 			b.withMIMEType(rfc822.TextPlain)
 		}
-		key, err := pickSendingKey(vcard, usable)
-		if errors.Is(err, errPinnedKeyReplaced) && !vcard.encryptUntrusted {
-			// The card says not to encrypt to keys it does not pin, so
-			// nothing is encrypted and no key is needed.
+		if errors.Is(err, errPinnedKeyReplaced) && !vcard.encryptUntrusted && !vcard.encrypt {
+			// The card says not to encrypt to keys it does not pin and
+			// does not ask for encryption itself, so nothing is encrypted
+			// and no key is needed.
 			return nil
 		}
 		if err != nil {
