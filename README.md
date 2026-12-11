@@ -780,8 +780,10 @@ Per-id outcome codes (`mark_read`, `move`, `star`, `label`, `delete`):
 
 ## Building and testing
 
-The Go module needs Go ≥ 1.26.11. Everything below is offline, from
-`vendor/`:
+The Go module needs Go ≥ 1.27.5, the `go` directive in `go.mod`. An older
+`go` downloads that toolchain itself first, which needs the network; with
+`GOTOOLCHAIN=local` it stops with a version error instead. Everything below
+is offline, from `vendor/`:
 
 ```sh
 gofmt -l protonsdk cmd tools.go           # must print nothing
@@ -832,8 +834,10 @@ No test talks to the real Proton API.
 
 Two steps, both in the [Tuna Mail build
 image](https://github.com/tuna-os/tuna-mail/tree/main/tools/build-env)
-(JDK 21, Android SDK 37, NDK 28.2, Go 1.26, gomobile), or anywhere with the
-same tools:
+(JDK 21, Android SDK 37, NDK 28.2, Go, gomobile), or anywhere with the
+same tools. When the image's Go is older than the one `go.mod` names, the
+`go` command downloads the newer toolchain first, so that build needs the
+network:
 
 ```sh
 scripts/build-aar.sh                      # gomobile bind → build/gomobile/
@@ -860,6 +864,17 @@ the Maven zip as assets — the same shape as
 [tuta-unofficial-sdk](https://github.com/tuna-os/tuta-unofficial-sdk)'s
 Android artifact, so an app consumes both the same way. Bump
 `VERSION_NAME` in `android/gradle.properties` with the tag.
+
+A merged security fix protects nobody until it is in a release. The daily
+run of `.github/workflows/govulncheck.yml` (job "security fixes waiting for
+a release") fails when a commit on `main` whose title starts with
+`fix(security)`, or starts with `fix` and names an advisory (`GO-YYYY-NNNN`,
+`GHSA-…`, `CVE-…`), has waited more than 7 days in no `v*` tag. It lists
+every such commit, so a red run says which fixes the next release must
+carry. It does not run on pull requests; to check before a release, run
+the workflow by hand (Actions → govulncheck → Run workflow). The script it
+runs lives in `tuna-os/gtk-office-suite` (`tools/release`), pinned by
+commit in the workflow.
 
 ### Using it from Hylki
 

@@ -6,6 +6,14 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Building needs Go 1.27.5 or newer (was 1.26.11). The `go` directive
+  picks the standard library inside the AAR and the helper, and 1.27.5
+  carries the fixes for GO-2026-7049, GO-2026-7051 and GO-2026-7052. With
+  `GOTOOLCHAIN=local`, an older Go stops with a version error instead of
+  building.
+
 ### Fixed
 
 - `send`: a contact card that pins the recipient's key and also says not to
