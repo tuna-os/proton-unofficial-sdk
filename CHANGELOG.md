@@ -6,6 +6,20 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-11
+
+### Changed
+
+- Building needs Go 1.27.5 or newer (was 1.26.11). The `go` directive
+  picks the standard library inside the AAR and the helper, and
+  govulncheck reports two `net/http` advisories against the 0.1.5 build
+  (GO-2026-7049 and GO-2026-7051) that 1.27.5 fixes. With
+  `GOTOOLCHAIN=local`, an older Go now stops with a version error instead
+  of building.
+- `golang.org/x/net` 0.65.0 (was 0.63.0), `golang.org/x/crypto` 0.61.0
+  (was 0.59.0), and `golang.org/x/mobile` at a newer commit. The Android
+  artifact is built with Gradle 9.9.4 (was 9.9.3).
+
 ### Fixed
 
 - `send`: a contact card that pins the recipient's key and also says not to
