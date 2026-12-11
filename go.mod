@@ -1,6 +1,6 @@
 module github.com/tuna-os/proton-unofficial-sdk
 
-go 1.26.11
+go 1.27.5
 
 require (
 	github.com/ProtonMail/gluon v0.0.0-20261202093032-c8d0161faa69
