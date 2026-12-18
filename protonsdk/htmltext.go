@@ -27,6 +27,9 @@ var headTags = map[string]bool{
 // Text content and line structure survive; markup, scripts and styles do
 // not.
 func htmlToText(body string) string {
+	// The tokenizer passes invalid bytes through; the plain-text part must be
+	// valid UTF-8, so replace them up front.
+	body = strings.ToValidUTF8(body, "\uFFFD")
 	tokenizer := html.NewTokenizer(strings.NewReader(body))
 	var out strings.Builder
 	skip := 0
