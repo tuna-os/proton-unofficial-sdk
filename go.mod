@@ -3,7 +3,7 @@ module github.com/tuna-os/proton-unofficial-sdk
 go 1.27.5
 
 require (
-	github.com/ProtonMail/gluon v0.0.0-20261202093032-c8d0161faa69
+	github.com/ProtonMail/gluon v0.0.0-20261211134316-c74874595b8a
 	// go-crypto and gopenpgp stay on the -proton builds, which go-proton-api
 	// requires. The plain builds of the same numbers sort higher and are other
 	// code: no forwarding keys and no limit on decompression.
