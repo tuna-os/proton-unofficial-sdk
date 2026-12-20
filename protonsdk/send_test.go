@@ -720,3 +720,126 @@ func TestTokenRotationReachesTheReply(t *testing.T) {
 		t.Fatal("the error reply dropped the rotated session")
 	}
 }
+
+// failOn answers requests matching match with the given status and body.
+func (f *fixture) failOn(match func(*http.Request) bool, status int, body string) {
+	f.setIntercept(func(w http.ResponseWriter, r *http.Request, _ func(http.ResponseWriter)) bool {
+		if !match(r) {
+			return false
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+		return true
+	})
+}
+
+func isDraftCreate(r *http.Request) bool {
+	return r.Method == http.MethodPost && r.URL.Path == "/mail/v4/messages"
+}
+
+func TestSendDraftCreateRefusals(t *testing.T) {
+	cases := map[string]struct {
+		status int
+		body   string
+		want   string
+	}{
+		"too large":          {http.StatusUnprocessableEntity, `{"Code":2024,"Error":"secret detail"}`, "message_too_large"},
+		"human verification": {http.StatusUnprocessableEntity, `{"Code":9001,"Error":"secret detail"}`, "human_verification_required"},
+		"other refusal":      {http.StatusUnprocessableEntity, `{"Code":2500,"Error":"secret detail"}`, "send_failed"},
+		"server error":       {http.StatusInternalServerError, `{"Code":0,"Error":"secret detail"}`, "transport_failed"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.user("alice")
+			alice := loginAs(t, "alice")
+			f.failOn(isDraftCreate, tc.status, tc.body)
+			reply := call(t, sendRequest(alice, to("dave@example.com"), nil))
+			if got := errorCode(t, reply); got != tc.want {
+				t.Fatalf("code = %q, want %q", got, tc.want)
+			}
+			if raw, _ := json.Marshal(reply); strings.Contains(string(raw), "secret detail") {
+				t.Fatalf("server text leaked: %s", raw)
+			}
+			if f.sendCount() != 0 {
+				t.Fatal("a refused draft reached submit")
+			}
+			f.setIntercept(nil)
+			if drafts := draftsOf(t, f); len(drafts) != 0 {
+				t.Fatalf("drafts = %v", drafts)
+			}
+		})
+	}
+}
+
+func TestSendPreSubmitFailures(t *testing.T) {
+	paths := map[string]func(*http.Request) bool{
+		"mail settings": func(r *http.Request) bool { return r.URL.Path == "/mail/v4/settings" },
+		"public keys":   func(r *http.Request) bool { return r.URL.Path == "/core/v4/keys" },
+	}
+	statuses := map[string]struct {
+		status int
+		body   string
+		want   string
+	}{
+		"server error": {http.StatusInternalServerError, `{"Code":0,"Error":"secret detail"}`, "transport_failed"},
+		"unexpected":   {http.StatusUnprocessableEntity, `{"Code":2500,"Error":"secret detail"}`, "send_failed"},
+	}
+	for pname, match := range paths {
+		for sname, tc := range statuses {
+			t.Run(pname+" "+sname, func(t *testing.T) {
+				f := newFixture(t)
+				f.user("alice")
+				alice := loginAs(t, "alice")
+				f.failOn(match, tc.status, tc.body)
+				reply := call(t, sendRequest(alice, to("dave@example.com"), nil))
+				if got := errorCode(t, reply); got != tc.want {
+					t.Fatalf("code = %q, want %q", got, tc.want)
+				}
+				if raw, _ := json.Marshal(reply); strings.Contains(string(raw), "secret detail") {
+					t.Fatalf("server text leaked: %s", raw)
+				}
+				f.setIntercept(nil)
+				if drafts := draftsOf(t, f); len(drafts) != 0 {
+					t.Fatalf("drafts = %v", drafts)
+				}
+				if f.sendCount() != 0 {
+					t.Fatal("reached submit")
+				}
+			})
+		}
+	}
+}
+
+func TestSendAttachmentUploadFailureDiscardsDraft(t *testing.T) {
+	cases := map[string]struct {
+		status int
+		body   string
+		want   string
+	}{
+		"refused":      {http.StatusUnprocessableEntity, `{"Code":2500,"Error":"secret detail"}`, "attachment_failed"},
+		"server error": {http.StatusInternalServerError, `{"Code":0,"Error":"secret detail"}`, "transport_failed"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.user("alice")
+			alice := loginAs(t, "alice")
+			f.failOn(func(r *http.Request) bool {
+				return r.Method == http.MethodPost && r.URL.Path == "/mail/v4/attachments"
+			}, tc.status, tc.body)
+			reply := call(t, sendRequest(alice, to("dave@example.com"), nil))
+			if got := errorCode(t, reply); got != tc.want {
+				t.Fatalf("code = %q, want %q", got, tc.want)
+			}
+			f.setIntercept(nil)
+			if drafts := draftsOf(t, f); len(drafts) != 0 {
+				t.Fatalf("draft not discarded: %v", drafts)
+			}
+			if f.sendCount() != 0 {
+				t.Fatal("reached submit")
+			}
+		})
+	}
+}
