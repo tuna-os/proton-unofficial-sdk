@@ -141,7 +141,7 @@ func messageID(requested *string, sender string) (string, bool) {
 		return hex.EncodeToString(token) + "@" + domain, true
 	}
 	id := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(*requested), "<"), ">")
-	if !validAddress(id) || strings.ContainsAny(id, "<>") {
+	if _, ok := bareMessageID(id); !ok || !validAddress(id) {
 		return "", false
 	}
 	return id, true

@@ -108,6 +108,11 @@ func TestAddressAndMessageIDShapes(t *testing.T) {
 	if _, ok := messageID(&broken, "ada@proton.me"); ok {
 		t.Error("a Message-ID with whitespace must be refused")
 	}
+	for _, bad := range []string{"<é@example.com>", "<" + strings.Repeat("a", 998) + "@b>"} {
+		if _, ok := messageID(&bad, "ada@proton.me"); ok {
+			t.Errorf("messageID(%.20q) must be refused", bad)
+		}
+	}
 	generated, ok := messageID(nil, "ada@proton.me")
 	if !ok || !strings.HasSuffix(generated, "@proton.me") || len(generated) != 32+len("@proton.me") {
 		t.Errorf("generated Message-ID = %q", generated)
