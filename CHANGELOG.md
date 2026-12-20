@@ -6,6 +6,11 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Opt-in live test (`-tags live`), `cmd/proton-live-login` and
+  `docs/live-testing.md` for verifying against a real account by hand.
+
 ## [0.1.6] - 2026-12-14
 
 ### Changed

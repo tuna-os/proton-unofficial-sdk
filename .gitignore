@@ -6,3 +6,4 @@
 /android/proton-sdk-android/build/
 /android/local.properties
 /android/.kotlin/
+/session.json
