@@ -936,7 +936,8 @@ Hylki builds the helper from a submodule, offline, from `vendor/`:
   `since` for incremental sync.
 - `search` covers metadata only; bodies and attachments are end-to-end
   encrypted (see `search`).
-- Not yet validated against a live account.
+- Not yet validated against a live account. To run the live check by hand,
+  see [docs/live-testing.md](docs/live-testing.md).
 
 ## License
 
