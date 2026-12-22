@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"sync"
@@ -183,7 +184,8 @@ func decodeStrict(raw []byte, target any) bool {
 	if err := decoder.Decode(target); err != nil {
 		return false
 	}
-	return !decoder.More()
+	// Not decoder.More: it also reports false before a stray '}' or ']'.
+	return errors.Is(decoder.Decode(&json.RawMessage{}), io.EOF)
 }
 
 // envelopeFields are the two keys every request carries beside its own.
