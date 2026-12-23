@@ -525,6 +525,21 @@ func TestSendRefusesBeforeWritingAnything(t *testing.T) {
 	}
 }
 
+func TestSendRefusesAMalformedMessageID(t *testing.T) {
+	f := newFixture(t)
+	f.user("alice")
+	alice := loginAs(t, "alice")
+	for _, id := range []string{"<a@b", "a@b>", "<<a@b>>"} {
+		request := sendRequest(alice, to("bob@example.com"), map[string]any{"message_id": id})
+		if got := errorCode(t, call(t, request)); got != "invalid_request" {
+			t.Errorf("message_id %q: code = %q, want invalid_request", id, got)
+		}
+	}
+	if f.sendCount() != 0 {
+		t.Fatal("a malformed message_id reached the submit endpoint")
+	}
+}
+
 // draftsOf lists the account's drafts directly.
 func draftsOf(t *testing.T, f *fixture) []string {
 	t.Helper()
