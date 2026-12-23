@@ -6,6 +6,14 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `send` and `save_draft`: an attachment `cid` that is empty, is over 998
+  bytes, has only one of its angle brackets, or has spaces, brackets, control
+  or non-ASCII characters inside, is refused (`attachment_failed`). It used to
+  be written into a malformed `Content-ID` header, or cleaned up or dropped
+  silently. Use `null` for no `cid`.
+
 ### Added
 
 - Opt-in live test (`-tags live`), `cmd/proton-live-login` and
