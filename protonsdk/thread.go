@@ -107,11 +107,14 @@ func referenceIDs(value string) ([]string, bool) {
 
 // bareMessageID strips one pair of angle brackets and accepts the rest when
 // it is printable ASCII without spaces or brackets, the form Proton stores
-// as a message's ExternalID. No "@" is required: real mail carries ids
-// without one, and the lookup is an exact match either way.
+// as a message's ExternalID. A bracket without its partner is refused. No
+// "@" is required: real mail carries ids without one, and the lookup is an
+// exact match either way.
 func bareMessageID(value string) (string, bool) {
 	id := strings.TrimSpace(value)
-	id = strings.TrimSuffix(strings.TrimPrefix(id, "<"), ">")
+	if strings.HasPrefix(id, "<") && strings.HasSuffix(id, ">") {
+		id = id[1 : len(id)-1]
+	}
 	if id == "" || len(id) > maxMessageIDBytes {
 		return "", false
 	}

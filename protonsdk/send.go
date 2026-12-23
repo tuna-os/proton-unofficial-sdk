@@ -140,8 +140,8 @@ func messageID(requested *string, sender string) (string, bool) {
 		_, domain, _ := strings.Cut(sender, "@")
 		return hex.EncodeToString(token) + "@" + domain, true
 	}
-	id := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(*requested), "<"), ">")
-	if _, ok := bareMessageID(id); !ok || !validAddress(id) {
+	id, ok := bareMessageID(*requested)
+	if !ok || !validAddress(id) {
 		return "", false
 	}
 	return id, true

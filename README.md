@@ -536,9 +536,9 @@ pair of `<>` is stripped, at most 998 bytes each; `references` holds at most
 partial acceptance: a malformed id refuses the send).
 
 An attachment's `cid` follows the same character and length rule, with or
-without its one pair of `<>`; it needs no `@`. Anything else, the empty
-string included, is `attachment_failed`: use `null` for an attachment that
-is not inline.
+without its one pair of `<>`; it needs no `@`. Anything else, a lone bracket
+or the empty string included, is `attachment_failed`: use `null` for an
+attachment that is not inline.
 
 **Threading.** Before anything is written, the helper looks the parent up
 among the account's own messages by Message-ID (Proton's `ExternalID`

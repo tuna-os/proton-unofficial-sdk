@@ -526,19 +526,18 @@ func TestSendRefusesBeforeWritingAnything(t *testing.T) {
 	}
 }
 
-// A cid goes between the brackets of a Content-ID header, so only a bare
-// msg-id-shaped token may pass; send and save_draft both refuse the rest.
-func TestAttachmentCIDMustBeABareToken(t *testing.T) {
-	for _, cid := range []string{"my img>x", "a b", "a>b", "a<b", "a\r\nb", "a\tb", "<<a>>", "caf\u00e9", "", " <> ", strings.Repeat("a", maxMessageIDBytes+1)} {
-		if staged, ok := stageAttachments([]sendAttachment{{Name: "x.png", MIMEType: "image/png", CID: &cid}}); ok {
-			t.Errorf("cid %.20q staged as %.20q, want it refused", cid, staged[0].cid)
+func TestSendRefusesAMalformedMessageID(t *testing.T) {
+	f := newFixture(t)
+	f.user("alice")
+	alice := loginAs(t, "alice")
+	for _, id := range []string{"<a@b", "a@b>", "<<a@b>>"} {
+		request := sendRequest(alice, to("bob@example.com"), map[string]any{"message_id": id})
+		if got := errorCode(t, call(t, request)); got != "invalid_request" {
+			t.Errorf("message_id %q: code = %q, want invalid_request", id, got)
 		}
 	}
-	for _, cid := range []string{"logo", "<logo@example.com>", " logo@example.com "} {
-		staged, ok := stageAttachments([]sendAttachment{{Name: "x.png", MIMEType: "image/png", CID: &cid}})
-		if want := strings.Trim(cid, " <>"); !ok || staged[0].cid != want || staged[0].disposition != proton.InlineDisposition {
-			t.Errorf("cid %q staged as %+v, %v, want inline %q", cid, staged, ok, want)
-		}
+	if f.sendCount() != 0 {
+		t.Fatal("a malformed message_id reached the submit endpoint")
 	}
 }
 
@@ -560,6 +559,22 @@ func draftsOf(t *testing.T, f *fixture) []string {
 func isSubmit(r *http.Request) bool {
 	return r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, sendPathPrefix) &&
 		!strings.Contains(strings.TrimPrefix(r.URL.Path, sendPathPrefix), "/") && r.URL.Path != sendPathPrefix+"import"
+}
+
+// A cid goes between the brackets of a Content-ID header, so only a bare
+// msg-id-shaped token may pass; send and save_draft both refuse the rest.
+func TestAttachmentCIDMustBeABareToken(t *testing.T) {
+	for _, cid := range []string{"my img>x", "a b", "a>b", "a<b", "a\r\nb", "a\tb", "<<a>>", "logo>", "<logo", "<", ">", "caf\u00e9", "", " <> ", strings.Repeat("a", maxMessageIDBytes+1)} {
+		if staged, ok := stageAttachments([]sendAttachment{{Name: "x.png", MIMEType: "image/png", CID: &cid}}); ok {
+			t.Errorf("cid %.20q staged as %.20q, want it refused", cid, staged[0].cid)
+		}
+	}
+	for _, cid := range []string{"logo", "<logo@example.com>", " logo@example.com "} {
+		staged, ok := stageAttachments([]sendAttachment{{Name: "x.png", MIMEType: "image/png", CID: &cid}})
+		if want := strings.Trim(cid, " <>"); !ok || staged[0].cid != want || staged[0].disposition != proton.InlineDisposition {
+			t.Errorf("cid %q staged as %+v, %v, want inline %q", cid, staged, ok, want)
+		}
+	}
 }
 
 // drop closes the connection without a response, as a lost link would.
