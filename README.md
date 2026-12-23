@@ -535,6 +535,11 @@ pair of `<>` is stripped, at most 998 bytes each; `references` holds at most
 100 of them in at most 16 KiB. Anything else is `invalid_request` (no
 partial acceptance: a malformed id refuses the send).
 
+An attachment's `cid` follows the same character and length rule, with or
+without its one pair of `<>`; it needs no `@`. Anything else, the empty
+string included, is `attachment_failed`: use `null` for an attachment that
+is not inline.
+
 **Threading.** Before anything is written, the helper looks the parent up
 among the account's own messages by Message-ID (Proton's `ExternalID`
 filter): `in_reply_to` first, then `references` newest first, at most four
@@ -718,7 +723,7 @@ Names are trimmed, 1–100 characters without control characters, else
 | `folder_not_found` | the folder/destination id does not exist |
 | `invalid_destination` | a view or label, not a place mail can be moved to |
 | `decryption_failed` | the message body cannot be decrypted |
-| `attachment_failed` | an attachment cannot be fetched, decrypted, decoded or uploaded |
+| `attachment_failed` | an attachment cannot be fetched, decrypted, decoded or uploaded, or its `cid` is malformed |
 | `invalid_recipient` | no recipients, a malformed address, or one the server refuses |
 | `sender_unknown` | the sender is not one of the account's sending addresses |
 | `ordinary_delivery_requires_consent` | `delivery: "ordinary"` without `ordinary_confirmed` |

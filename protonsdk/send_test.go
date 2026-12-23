@@ -508,6 +508,7 @@ func TestSendRefusesBeforeWritingAnything(t *testing.T) {
 		"malformed recipient":          {sendRequest(alice, to("not an address"), nil), "invalid_recipient"},
 		"someone else's sender":        {sendRequest(alice, to("dave@example.com"), map[string]any{"sender": "mallory@proton.local"}), "sender_unknown"},
 		"undecodable attachment":       {sendRequest(alice, to("dave@example.com"), map[string]any{"attachments": []map[string]any{{"name": "x", "mime_type": "text/plain", "cid": nil, "data": "!!"}}}), "attachment_failed"},
+		"malformed attachment cid":     {sendRequest(alice, to("dave@example.com"), map[string]any{"attachments": []map[string]any{{"name": "x", "mime_type": "image/png", "cid": "my img>x", "data": ""}}}), "attachment_failed"},
 		"unknown delivery":             {sendRequest(alice, to("dave@example.com"), map[string]any{"delivery": "whenever"}), "invalid_request"},
 		"unknown field":                {sendRequest(alice, to("dave@example.com"), map[string]any{"priority": "high"}), "invalid_request"},
 	}
@@ -522,6 +523,22 @@ func TestSendRefusesBeforeWritingAnything(t *testing.T) {
 	drafts := result(t, call(t, map[string]any{"op": "sync", "session": alice, "folder": proton.DraftsLabel, "limit": 10}))
 	if len(drafts["messages"].([]any)) != 0 {
 		t.Fatalf("a refused send left drafts: %v", drafts["messages"])
+	}
+}
+
+// A cid goes between the brackets of a Content-ID header, so only a bare
+// msg-id-shaped token may pass; send and save_draft both refuse the rest.
+func TestAttachmentCIDMustBeABareToken(t *testing.T) {
+	for _, cid := range []string{"my img>x", "a b", "a>b", "a<b", "a\r\nb", "a\tb", "<<a>>", "caf\u00e9", "", " <> ", strings.Repeat("a", maxMessageIDBytes+1)} {
+		if staged, ok := stageAttachments([]sendAttachment{{Name: "x.png", MIMEType: "image/png", CID: &cid}}); ok {
+			t.Errorf("cid %.20q staged as %.20q, want it refused", cid, staged[0].cid)
+		}
+	}
+	for _, cid := range []string{"logo", "<logo@example.com>", " logo@example.com "} {
+		staged, ok := stageAttachments([]sendAttachment{{Name: "x.png", MIMEType: "image/png", CID: &cid}})
+		if want := strings.Trim(cid, " <>"); !ok || staged[0].cid != want || staged[0].disposition != proton.InlineDisposition {
+			t.Errorf("cid %q staged as %+v, %v, want inline %q", cid, staged, ok, want)
+		}
 	}
 }
 

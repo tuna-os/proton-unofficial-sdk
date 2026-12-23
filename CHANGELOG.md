@@ -11,6 +11,13 @@ All notable changes to this project are listed here. The format follows
 - Opt-in live test (`-tags live`), `cmd/proton-live-login` and
   `docs/live-testing.md` for verifying against a real account by hand.
 
+### Fixed
+
+- `send` and `save_draft`: an attachment `cid` that is empty, or has spaces,
+  brackets, control or non-ASCII characters inside, is refused
+  (`attachment_failed`). It used to be written into a malformed `Content-ID`
+  header, or cleaned up or dropped silently. Use `null` for no `cid`.
+
 ## [0.1.6] - 2026-12-14
 
 ### Changed

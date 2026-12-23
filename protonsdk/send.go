@@ -165,12 +165,15 @@ func stageAttachments(attachments []sendAttachment) ([]stagedAttachment, bool) {
 			data:        data,
 		}
 		// The API refuses an inline attachment without a Content-ID, so
-		// only a cid makes one inline (Bridge's rule).
+		// only a cid makes one inline (Bridge's rule). It is written between
+		// angle brackets, so it follows the Message-ID character rule.
 		if attachment.CID != nil {
-			if cid := headerSafe(strings.Trim(*attachment.CID, " <>")); cid != "" {
-				item.cid = cid
-				item.disposition = proton.InlineDisposition
+			cid, ok := bareMessageID(*attachment.CID)
+			if !ok {
+				return nil, false
 			}
+			item.cid = cid
+			item.disposition = proton.InlineDisposition
 		}
 		staged = append(staged, item)
 	}

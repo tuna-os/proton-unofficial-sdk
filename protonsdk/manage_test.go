@@ -313,6 +313,7 @@ func TestSaveDraftWritesAndReplacesDrafts(t *testing.T) {
 		"foreign sender":  {map[string]any{"sender": "mallory@example.com"}, "sender_unknown"},
 		"bad replaces":    {map[string]any{"replaces": "a/b"}, "invalid_id"},
 		"bad attachment":  {map[string]any{"attachments": []map[string]any{{"name": "x", "mime_type": "text/plain", "cid": nil, "data": "!!"}}}, "attachment_failed"},
+		"bad cid":         {map[string]any{"attachments": []map[string]any{{"name": "x", "mime_type": "image/png", "cid": "my img>x", "data": ""}}}, "attachment_failed"},
 		"action sans ids": {map[string]any{"action": "reply"}, "invalid_request"},
 		"delivery field":  {map[string]any{"delivery": "secure"}, "invalid_request"},
 	} {
