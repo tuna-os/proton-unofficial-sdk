@@ -11,6 +11,13 @@ All notable changes to this project are listed here. The format follows
 - Opt-in live test (`-tags live`), `cmd/proton-live-login` and
   `docs/live-testing.md` for verifying against a real account by hand.
 
+### Fixed
+
+- `send` and `save_draft`: a `message_id` or `in_reply_to` with only one of
+  its angle brackets (`<a@b`, `a@b>`), or a `message_id` in doubled brackets
+  (`<<a@b>>`), is refused with `invalid_request`. It used to be accepted as
+  `a@b`.
+
 ## [0.1.6] - 2026-12-14
 
 ### Changed
