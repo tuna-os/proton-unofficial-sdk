@@ -1,6 +1,7 @@
 package protonsdk
 
 import (
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -21,10 +22,31 @@ type contentLine struct {
 	// semicolon; empty when there is none.
 	params string
 	value  string
+	// broken: this is not a content line. All of its text is in params then,
+	// except for the name and the group of a setting of an address.
+	broken bool
+	// raw is the line as it was read, folds and all, without its last line
+	// break. It is written again for as long as it says the same as the
+	// other fields.
+	raw string
+}
+
+// isLong reports whether a physical line of raw is longer than the formats
+// want it.
+func (l contentLine) isLong() bool {
+	for physical := range strings.SplitSeq(l.raw, "\r\n") {
+		if len(physical) > foldAt {
+			return true
+		}
+	}
+	return false
 }
 
 func (l contentLine) String() string {
-	text := l.name + l.params + ":" + l.value
+	text := l.name + l.params
+	if !l.broken {
+		text += ":" + l.value
+	}
 	if l.group != "" {
 		text = l.group + "." + text
 	}
@@ -39,55 +61,83 @@ const maxContentLines = 20_000
 // content lines; they are left out. ok is false when there are too many
 // lines to take.
 func parseContentLines(text string) (lines []contentLine, malformed int, ok bool) {
+	all, ok := splitContentLines(text)
+	lines = slices.DeleteFunc(all, func(line contentLine) bool { return line.broken })
+	return lines, len(all) - len(lines), ok
+}
+
+// splitContentLines is parseContentLines with the broken lines kept in their
+// places.
+func splitContentLines(text string) ([]contentLine, bool) {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	var logical []*strings.Builder
 	for physical := range strings.SplitSeq(text, "\n") {
-		if folded := strings.HasPrefix(physical, " ") || strings.HasPrefix(physical, "\t"); folded && len(logical) > 0 {
-			logical[len(logical)-1].WriteString(physical[1:])
+		isFold := strings.HasPrefix(physical, " ") || strings.HasPrefix(physical, "\t")
+		if isFold && len(logical) > 0 {
+			logical[len(logical)-1].WriteString("\r\n" + physical)
 			continue
 		}
 		if strings.TrimSpace(physical) == "" {
 			continue
 		}
 		if len(logical) == maxContentLines {
-			return nil, 0, false
+			return nil, false
 		}
 		line := &strings.Builder{}
 		line.WriteString(physical)
 		logical = append(logical, line)
 	}
+	lines := make([]contentLine, 0, len(logical))
 	for _, builder := range logical {
-		line, valid := parseContentLine(builder.String())
-		if !valid {
-			malformed++
+		raw := builder.String()
+		text := unfold(raw)
+		cleaned := cleanText(text)
+		if strings.TrimSpace(cleaned) == "" {
 			continue
+		}
+		// White space that is left here folds onto nothing.
+		line := parseContentLine(strings.TrimLeft(cleaned, " \t"))
+		// A fold inside a character, a control character, or white space
+		// before the first line cannot be repeated.
+		if cleaned == text && utf8.ValidString(raw) && raw[0] != ' ' && raw[0] != '\t' {
+			line.raw = raw
 		}
 		lines = append(lines, line)
 	}
-	return lines, malformed, true
+	return lines, true
 }
 
-func parseContentLine(text string) (contentLine, bool) {
-	text = strings.Map(func(r rune) rune {
+// unfold joins the physical lines of raw, each fold being a line break and
+// one space or tab.
+func unfold(raw string) string {
+	return strings.NewReplacer("\r\n ", "", "\r\n\t", "").Replace(raw)
+}
+
+func cleanText(text string) string {
+	return strings.Map(func(r rune) rune {
 		if r < ' ' && r != '\t' || r == 0x7f {
 			return -1
 		}
 		return r
 	}, strings.ToValidUTF8(text, "\uFFFD"))
+}
+
+func parseContentLine(text string) contentLine {
+	broken := contentLine{params: text, broken: true}
 	end := strings.IndexAny(text, ";:")
 	if end < 0 {
-		return contentLine{}, false
+		return broken
 	}
 	var line contentLine
 	name := text[:end]
 	if dot := strings.LastIndexByte(name, '.'); dot >= 0 {
 		line.group, name = name[:dot], name[dot+1:]
 		if !isToken(line.group) {
-			return contentLine{}, false
+			return broken
 		}
 	}
 	if !isToken(name) {
-		return contentLine{}, false
+		return broken
 	}
 	line.name = strings.ToUpper(name)
 	quoted := false
@@ -98,11 +148,16 @@ func parseContentLine(text string) (contentLine, bool) {
 		case ':':
 			if !quoted {
 				line.params, line.value = text[end:i], text[i+1:]
-				return line, true
+				return line
 			}
 		}
 	}
-	return contentLine{}, false
+	if !isKeySetting(line.name) {
+		return broken
+	}
+	// It has to stay with its address, readable or not.
+	line.params, line.broken = text[end:], true
+	return line
 }
 
 // isToken: the characters of a property name or a group.
@@ -168,11 +223,31 @@ func splitParams(params string) []string {
 // The formats fold lines longer than this many octets.
 const foldAt = 75
 
-// writeContentLine appends the line, folded, with its CRLF. A fold never
-// leaves white space at the end of a physical line and no line ends in
-// white space: Proton's clients sign a card without such white space, so
-// the signature holds whether or not a reader removes it.
+// verbatim returns the line as it was read, or "" when it was changed since
+// or cannot be repeated as it was.
+func (l contentLine) verbatim() string {
+	if l.raw == "" {
+		return ""
+	}
+	read := parseContentLine(unfold(l.raw))
+	read.raw = l.raw
+	if read != l {
+		return ""
+	}
+	return l.raw
+}
+
+// writeContentLine appends the line with its CRLF: as it was read, or folded
+// if it was changed or made here. A fold never leaves white space at the end
+// of a physical line and no line ends in white space: Proton's clients sign
+// a card without such white space, so the signature holds whether or not a
+// reader removes it. A line that was read with such white space is folded
+// anew for the same reason.
 func writeContentLine(out *strings.Builder, line contentLine) {
+	if raw := line.verbatim(); raw != "" && trimLineEnds(raw) == strings.ReplaceAll(raw, "\r\n", "\n") {
+		out.WriteString(raw + "\r\n")
+		return
+	}
 	text := strings.TrimRight(line.String(), " \t")
 	limit := foldAt
 	for len(text) > limit {

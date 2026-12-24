@@ -38,6 +38,7 @@ var (
 	errNotVCard    = errors.New("not a single vCard")
 	errNoIdentity  = errors.New("the vCard has neither a name nor an address")
 	errOtherUID    = errors.New("the vCard is of another contact")
+	errBrokenPGP   = errors.New("the PGP message cannot be read")
 	errKeysMissing = errors.New("the account has no usable key")
 )
 
@@ -62,37 +63,61 @@ func isKeySetting(name string) bool {
 }
 
 // parseVCard returns the properties of a text holding exactly one vCard,
-// without its BEGIN, END and VERSION lines.
-func parseVCard(text string) (lines []contentLine, version string, malformed int, err error) {
-	all, malformed, ok := parseContentLines(text)
+// without its BEGIN, END and VERSION lines. Lines that are no properties
+// are among them, marked as broken.
+func parseVCard(text string) (lines []contentLine, version string, err error) {
+	all, ok := splitContentLines(text)
 	if !ok || len(all) < 2 || !isMark(all[0], "BEGIN", "VCARD") || !isMark(all[len(all)-1], "END", "VCARD") {
-		return nil, "", 0, errNotVCard
+		return nil, "", errNotVCard
 	}
 	for _, line := range all[1 : len(all)-1] {
-		switch line.name {
+		name := line.name
+		if line.broken && name == "" {
+			// A mark without its colon is no property to pass on either.
+			name, _, _ = strings.Cut(line.params, ";")
+			name = strings.ToUpper(strings.TrimSpace(name))
+		}
+		switch name {
 		case "BEGIN", "END":
-			return nil, "", 0, errNotVCard
+			return nil, "", errNotVCard
 		case "VERSION":
 			version = strings.TrimSpace(line.value)
 		default:
 			lines = append(lines, line)
 		}
 	}
-	return lines, version, malformed, nil
+	return lines, version, nil
 }
 
 func isMark(line contentLine, name, value string) bool {
-	return line.group == "" && line.name == name && strings.EqualFold(strings.TrimSpace(line.value), value)
+	return line.group == "" && line.name == name && line.params == "" && strings.EqualFold(strings.TrimSpace(line.value), value)
 }
 
+// formatVCard is a vCard to be signed.
 func formatVCard(version string, lines []contentLine) string {
+	return joinVCard(version, lines, writeContentLine)
+}
+
+// repeatVCard is a vCard to be read: every line as the cards hold it, white
+// space at its end included.
+func repeatVCard(version string, lines []contentLine) string {
+	return joinVCard(version, lines, func(out *strings.Builder, line contentLine) {
+		if raw := line.verbatim(); raw != "" {
+			out.WriteString(raw + "\r\n")
+			return
+		}
+		writeContentLine(out, line)
+	})
+}
+
+func joinVCard(version string, lines []contentLine, write func(*strings.Builder, contentLine)) string {
 	if version != "3.0" {
 		version = "4.0"
 	}
 	var out strings.Builder
 	out.WriteString("BEGIN:VCARD\r\nVERSION:" + version + "\r\n")
 	for _, line := range lines {
-		writeContentLine(&out, line)
+		write(&out, line)
 	}
 	out.WriteString("END:VCARD\r\n")
 	return out.String()
@@ -103,13 +128,23 @@ type openContact struct {
 	version   string
 	lines     []contentLine
 	signature string
-	// unsigned names the properties no valid signature covers.
-	unsigned []string
+	// unsigned names the properties no valid signature covers, unverified
+	// has their lines.
+	unsigned   []string
+	unverified []contentLine
 	// code says why part of the contact could not be read.
 	code string
 }
 
-func (c *openContact) vcard() string { return formatVCard(c.version, c.lines) }
+func (c *openContact) vcard() string { return repeatVCard(c.version, c.lines) }
+
+// unverifiedVCard is nil when a valid signature covers everything.
+func (c *openContact) unverifiedVCard() any {
+	if len(c.unverified) == 0 {
+		return nil
+	}
+	return repeatVCard(c.version, c.unverified)
+}
 
 func (c *openContact) first(name string) string {
 	for _, line := range c.lines {
@@ -151,16 +186,20 @@ func openCards(cards []*proton.Card, userKR *crypto.KeyRing) openContact {
 				contact.code = "contact_too_large"
 				break
 			}
-			lines, version, _, err := parseVCard(text)
+			lines, version, err := parseVCard(text)
 			if err != nil {
 				contact.code = "content_invalid"
 				check.add(result, nil, nil)
+				check.missing = check.missing || result == signatureMissing
 				continue
 			}
 			if version == "3.0" && len(contact.lines) == 0 {
 				contact.version = version
 			}
 			check.add(result, lines, clearFields)
+			if result != signatureVerified {
+				contact.unverified = append(contact.unverified, lines...)
+			}
 			for _, line := range lines {
 				if slices.Contains([]string{"UID", "PRODID", "FN"}, line.name) {
 					if seen[line.name] && (line.name != "FN" || result != signatureVerified) {
@@ -199,7 +238,7 @@ func (c *signatureCheck) add(result string, lines []contentLine, harmless []stri
 		if !slices.Contains(harmless, line.name) {
 			c.missing = true
 		}
-		if !slices.Contains(c.unsigned, line.name) {
+		if line.name != "" && !slices.Contains(c.unsigned, line.name) {
 			c.unsigned = append(c.unsigned, line.name)
 		}
 	}
@@ -219,7 +258,14 @@ func (c *signatureCheck) result() (string, []string) {
 	return signatureVerified, unsigned
 }
 
-func decryptText(ring *crypto.KeyRing, armored string) (string, error) {
+// The library may panic on input it does not expect. One broken contact must
+// not cost the others.
+func decryptText(ring *crypto.KeyRing, armored string) (text string, err error) {
+	defer func() {
+		if recover() != nil {
+			text, err = "", errBrokenPGP
+		}
+	}()
 	message, err := crypto.NewPGPMessageFromArmored(armored)
 	if err != nil {
 		return "", err
@@ -235,7 +281,12 @@ func decryptText(ring *crypto.KeyRing, armored string) (string, error) {
 // do: over the bytes, over the text with its line endings made canonical,
 // and over the text without white space at the ends of lines, which the web
 // client removes before it signs.
-func verifyText(ring *crypto.KeyRing, text, armored string) string {
+func verifyText(ring *crypto.KeyRing, text, armored string) (result string) {
+	defer func() {
+		if recover() != nil {
+			result = signatureInvalid
+		}
+	}()
 	if strings.TrimSpace(armored) == "" {
 		return signatureMissing
 	}
@@ -338,8 +389,27 @@ func sealCard(kind proton.CardType, text string, key *crypto.KeyRing) (*proton.C
 // with it, as in Proton's own clients. To change such a property the caller
 // sends it, in the group of the address it is about.
 func mergeVCard(sent, stored []contentLine) ([]contentLine, error) {
-	sent = slices.DeleteFunc(slices.Clone(sent), func(line contentLine) bool {
-		return strings.TrimSpace(line.value) == "" || line.name == "EMAIL" && canonicalAddress(line.value) == ""
+	storedRaw := map[string]bool{}
+	storedBroken := map[string]bool{}
+	for _, line := range stored {
+		storedRaw[line.raw] = true
+		if line.broken {
+			storedBroken[line.String()] = true
+		}
+	}
+	sent = slices.Clone(sent)
+	for i, line := range sent {
+		// A broken line may come back as it was handed out: the stored one
+		// is kept. New ones are not taken.
+		if line.broken && !storedBroken[line.String()] {
+			return nil, errNotVCard
+		}
+		if line.isLong() && !storedRaw[line.raw] {
+			sent[i].raw = ""
+		}
+	}
+	sent = slices.DeleteFunc(sent, func(line contentLine) bool {
+		return line.broken || strings.TrimSpace(line.value) == "" || line.name == "EMAIL" && canonicalAddress(line.value) == ""
 	})
 	storedUID, sentUID := valueOf(stored, "UID"), valueOf(sent, "UID")
 	if storedUID != "" && sentUID != "" && storedUID != sentUID {

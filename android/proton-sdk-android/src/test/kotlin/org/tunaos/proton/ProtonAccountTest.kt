@@ -105,6 +105,24 @@ class ProtonAccountTest {
     }
 
     @Test
+    fun contactsSyncDecodesAPage() = runTest {
+        val transport = FakeTransport(
+            """{"version":1,"result":{"contacts":[{"id":"c1","vcard":"BEGIN:VCARD","signature":"verified","unverified_vcard":null},{"id":"c2","vcard":"BEGIN:VCARD","unverified_vcard":"X","code":"decryption_failed"}],"total":3,"next_cursor":"1-3","session":${session("2")}}}""",
+        )
+        val account = ProtonClient(transport, StandardTestDispatcher(testScheduler)).account(ProtonSession(session("1")), RecordingStore())
+
+        val page = account.contactsSync()
+
+        assertEquals(ProtonContact(id = "c1", vcard = "BEGIN:VCARD", signature = ProtonSignature.VERIFIED), page.contacts[0])
+        assertEquals("X", page.contacts[1].unverifiedVcard)
+        assertEquals("decryption_failed", page.contacts[1].code)
+        assertEquals(3, page.total)
+        assertEquals("1-3", page.nextCursor)
+        assertEquals("contacts_sync", transport.requests[0].getValue("op").jsonPrimitive.content)
+        assertFalse("cursor" in transport.requests[0])
+    }
+
+    @Test
     fun anErrorStillPersistsItsSessionBeforeThrowing() = runTest {
         val transport = FakeTransport(
             """{"version":1,"error":{"code":"transport_failed","session":${session("3")}}}""",

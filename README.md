@@ -741,6 +741,7 @@ Contact row:
 |-------------------|--------------------------------------------------------------------|
 | `id`, `uid`       | Proton's id, and the vCard's UID                                   |
 | `vcard`           | one decrypted vCard (4.0, or 3.0 if stored so), all cards joined   |
+| `unverified_vcard` | the part of `vcard` that no valid signature covers, as a vCard; `null` when there is none |
 | `signature`       | `verified`, `missing` or `invalid` (below)                         |
 | `unsigned_fields` | names of properties no valid signature covers, sorted              |
 | `code`            | `null`, or why a part is missing from `vcard`: `decryption_failed`, `content_invalid`, `contact_too_large` |
@@ -757,9 +758,18 @@ Contact row:
   longer has.
 
 A contact that is not `verified` is listed all the same. Show that it is not,
-and do not take a pinned `KEY` or an address for encryption from it. The
-signature is per card: it proves that the user wrote the parts, not that they
-are the newest version.
+and do not take a pinned `KEY` or an address for encryption from it. `vcard`
+holds everything, so that it can be changed and sent back; `unverified_vcard`
+has the very lines nobody vouches for. `unsigned_fields` has only their names,
+and a name can be on a signed line too. The signature is per card: it proves
+that the user wrote the parts, not that they are the newest version.
+
+The property lines are the cards' own, folds, quotes and escapes included;
+only the line endings become CRLF and control characters are removed. As in
+Proton's web client, a signature may leave out the spaces and tabs that end
+the lines. A card that is not exactly one vCard is `content_invalid`, and
+nothing of it is in `vcard`. A line in a card that is no property is passed on
+as it is.
 
 ### `contact_save`
 
@@ -783,6 +793,12 @@ it. What it leaves out:
   group of its address.
 
 So a caller that never heard of pinned keys cannot drop one by accident.
+
+A line that is not changed is written as it was, byte for byte, except that
+white space at the end of a line goes, because Proton's web client leaves it
+out when it signs. A line that is no property, which a contact may hold, may
+come back as it was handed out or be left out: it stays either way. A new one
+is refused (`invalid_contact`).
 
 Refused without a change: a stored contact that is not `verified`
 (`contact_unverified`: saving would put the user's signature on content that
@@ -949,8 +965,9 @@ Per-id outcome codes (`mark_read`, `move`, `star`, `label`, `delete`,
   `message_too_large`. `unsupported_operation`, `unsupported_u2f`,
   `unsupported_webauthn`, `resume_failed`, `incomplete_response`,
   `unsupported_legacy_body` and `body_too_large` are never produced.
-- Contact and event rows add `unsigned_fields` and real `signature` values:
-  Tuta authenticates its data with symmetric keys and has no signatures.
+- Contact and event rows add `unsigned_fields` and real `signature` values,
+  contact rows also `unverified_vcard`: Tuta authenticates its data with
+  symmetric keys and has no signatures.
 - `events` is new: Tuta's helper streams `watch` over its event bus
   websocket; Proton has no push for third-party clients, so the caller
   polls.

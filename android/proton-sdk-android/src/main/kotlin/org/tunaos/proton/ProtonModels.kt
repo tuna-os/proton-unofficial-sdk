@@ -183,6 +183,8 @@ public data class ProtonContact(
     /** One decrypted vCard. Untrusted input unless [signature] is [ProtonSignature.VERIFIED]. */
     public val vcard: String,
     public val signature: ProtonSignature = ProtonSignature.MISSING,
+    /** The part of [vcard] that no valid signature covers; null when there is none. */
+    @SerialName("unverified_vcard") public val unverifiedVcard: String? = null,
     /** Names of the properties no valid signature covers. */
     @SerialName("unsigned_fields") public val unsignedFields: List<String> = emptyList(),
     /** Why a part is missing from [vcard], or null. */

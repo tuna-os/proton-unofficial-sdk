@@ -524,7 +524,7 @@ func TestContactSaveKeepsPinnedKeysAndUnknownFields(t *testing.T) {
 	saved := result(t, saveContact(t, session, "frank", card("UID:u1", "FN:Franklin",
 		"item1.EMAIL:new@example.org", "item2.EMAIL:frank@example.org", "NOTE:new")))["contact"].(map[string]any)
 	vcard := saved["vcard"].(string)
-	lines, _, _, err := parseVCard(vcard)
+	lines, _, err := parseVCard(vcard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -566,7 +566,7 @@ func TestContactSaveKeepsPinnedKeysAndUnknownFields(t *testing.T) {
 
 func TestMergeVCard(t *testing.T) {
 	parse := func(lines ...string) []contentLine {
-		parsed, _, _, err := parseVCard(card(lines...))
+		parsed, _, err := parseVCard(card(lines...))
 		if err != nil {
 			t.Fatal(err)
 		}

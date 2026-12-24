@@ -1,8 +1,9 @@
 // Package protonsdk is an unofficial Proton Mail client: SRP login with
 // TOTP and human verification, folder/label sync with event-based
 // increments, metadata search, decrypted RFC 5322 messages, read and star
-// state, moves, end-to-end encrypted sending and server-side logout, all
-// over Proton's own go-proton-api and gopenpgp.
+// state, moves, contacts as vCards, calendars as iCalendar (read-only),
+// end-to-end encrypted sending and server-side logout, all over Proton's
+// own go-proton-api and gopenpgp.
 //
 // The whole API is one JSON request in, one versioned JSON envelope out:
 // {"version":1,"result":{...}} or {"version":1,"error":{"code":"..."}}.

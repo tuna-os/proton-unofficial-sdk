@@ -24,8 +24,8 @@ func checkLines(t *testing.T, lines []contentLine) {
 	if trimLineEnds(text) != strings.ReplaceAll(text, "\r\n", "\n") {
 		t.Fatalf("a line ends in white space: %q", text)
 	}
-	again, malformed, ok := parseContentLines(text)
-	if !ok || malformed != 0 || len(again) != len(lines) {
+	again, ok := splitContentLines(text)
+	if !ok || len(again) != len(lines) {
 		t.Fatalf("%q does not read back: %v", text, again)
 	}
 	for i, line := range lines {
@@ -38,16 +38,25 @@ func checkLines(t *testing.T, lines []contentLine) {
 func FuzzContentLines(f *testing.F) {
 	for _, seed := range []string{
 		"", "FN:Ada", "item1.EMAIL;PREF=1:a@example.org", "A;B=\"x:y\";C=d:v\r\n  folded\r\n", "NOTE:" + strings.Repeat("é ", 100),
-		"X:" + strings.Repeat(" ", 200) + "x", ":", ";:", "A;\":", "a.b.C:d", "A:\x00\x7f\xff", " A:b", "A:b\n\tc",
+		"X:" + strings.Repeat(" ", 200) + "x", ":", ";:", "A;\":", "a.b.C:d", "A:\x00\x7f\xff", " A:b", " a:", "A:b\n\x00 c:d", "A:b\n\tc",
 	} {
 		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, text string) {
-		lines, _, ok := parseContentLines(text)
+		lines, ok := splitContentLines(text)
 		if !ok {
 			return
 		}
 		checkLines(t, lines)
+		for _, line := range lines {
+			// What is repeated says the same as what was read.
+			if raw := line.verbatim(); raw != "" {
+				again, ok := splitContentLines(raw)
+				if !ok || len(again) != 1 || again[0] != line || !strings.Contains(strings.ReplaceAll(text, "\r\n", "\n"), strings.ReplaceAll(raw, "\r\n", "\n")) {
+					t.Fatalf("%q is repeated as %q", line, raw)
+				}
+			}
+		}
 		for _, line := range lines {
 			if line.withParam("X-PM-TOKEN", "").param("X-PM-TOKEN") != "" {
 				t.Fatalf("a removed parameter is still in %q", line)
@@ -62,11 +71,11 @@ func FuzzMergeVCard(f *testing.F) {
 	f.Add(card("FN:B", "item1.EMAIL:b@example.org", "item2.EMAIL:A@Example.org"), stored)
 	f.Add(card("EMAIL:a@example.org", "EMAIL:a@example.org"), card("UID:u", "EMAIL:a@example.org", "g.EMAIL:b@example.org", "KEY:x", "g.KEY:y"))
 	f.Fuzz(func(t *testing.T, sentText, storedText string) {
-		sent, _, _, err := parseVCard(sentText)
+		sent, _, err := parseVCard(sentText)
 		if err != nil {
 			return
 		}
-		stored, _, _, err := parseVCard(storedText)
+		stored, _, err := parseVCard(storedText)
 		if err != nil {
 			return
 		}

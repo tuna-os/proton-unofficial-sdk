@@ -363,7 +363,8 @@ func openContactRow(id, name, uid string, modified int64, opened openContact) ma
 	}
 	return map[string]any{
 		"id": id, "uid": uid, "server_name": name, "vcard": opened.vcard(),
-		"signature": opened.signature, "unsigned_fields": opened.unsigned,
+		"unverified_vcard": opened.unverifiedVCard(),
+		"signature":        opened.signature, "unsigned_fields": opened.unsigned,
 		"code": code, "modified_ms": modified * 1000,
 	}
 }
@@ -382,8 +383,8 @@ func contactSaveOp(ctx context.Context, raw []byte) envelope {
 	if len(*params.VCard) > maxContactBytes {
 		return failure("contact_too_large")
 	}
-	sent, version, malformed, err := parseVCard(*params.VCard)
-	if err != nil || malformed > 0 {
+	sent, version, err := parseVCard(*params.VCard)
+	if err != nil {
 		return failure("invalid_contact")
 	}
 	session := resume(*params.Session)
