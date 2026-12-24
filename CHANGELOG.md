@@ -16,6 +16,20 @@ All notable changes to this project are listed here. The format follows
 
 ### Added
 
+- `contacts_sync`: every contact as one decrypted vCard with the result of
+  its signature check, then changes from the event log (#119).
+- `contact_save` and `contact_delete`. A save writes the cards the way
+  Proton's clients split them, keeps pinned keys and properties the caller
+  left out because it does not know them, and refuses to sign a stored
+  contact whose signature is missing or wrong.
+- `calendars` and `calendar_events`: decrypted iCalendar for a range of
+  dates, then changes. Repeating events come with their exceptions.
+  Read-only.
+- `events` replies have `contacts_changed` and `calendars_changed`, so that
+  one poll covers mail, contacts and the list of calendars.
+- Android: `contactsSync`, `saveContact`, `deleteContacts`, `calendars`,
+  `calendarEvents` and `calendarChanges`. `events` has the two new flags;
+  what `watch` emits is unchanged.
 - Opt-in live test (`-tags live`), `cmd/proton-live-login` and
   `docs/live-testing.md` for verifying against a real account by hand.
 

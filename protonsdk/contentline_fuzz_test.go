@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	proton "github.com/ProtonMail/go-proton-api"
 )
 
 // checkLines: whatever was accepted is written so that it reads back the
@@ -96,4 +98,41 @@ func FuzzMergeVCard(f *testing.F) {
 
 func hasKey(lines []contentLine, group string) bool {
 	return slices.ContainsFunc(lines, func(l contentLine) bool { return l.name == "KEY" && l.group == group })
+}
+
+func FuzzCalendarEvent(f *testing.F) {
+	f.Add(vevent("UID:u", "DTSTART:20261224T190000Z", "BEGIN:VALARM", "TRIGGER:-PT5M", "END:VALARM"), vevent("SUMMARY:x"), "-PT15M")
+	f.Add("BEGIN:VEVENT\nBEGIN:X\nBEGIN:VALARM\nEND:X\nEND:X\nDTSTART:1\nEND:VEVENT", "END:VEVENT", "PT1H\r\nX:y")
+	f.Fuzz(func(t *testing.T, shared, own, trigger string) {
+		opened := openCalendarEvent(&rawEvent{
+			SharedEvents:   []proton.CalendarEventPart{{Data: shared}},
+			CalendarEvents: []proton.CalendarEventPart{{Data: own}},
+		}, nil, nil, nil, []rawNotification{{Type: notificationDevice, Trigger: trigger}})
+		if opened.signature != signatureMissing {
+			t.Fatalf("unsigned parts count as %s", opened.signature)
+		}
+		if !opened.hasContent {
+			return
+		}
+		lines, _, ok := parseContentLines(opened.ical)
+		if !ok {
+			t.Fatal("too many lines")
+		}
+		checkLines(t, lines)
+		depth := 0
+		for i, line := range lines {
+			switch line.name {
+			case "BEGIN":
+				depth++
+			case "END":
+				depth--
+			}
+			if depth <= 0 && i != len(lines)-1 || depth > 3 {
+				t.Fatalf("unbalanced %q", opened.ical)
+			}
+		}
+		if depth != 0 || strings.Count("\n"+opened.ical, "\nBEGIN:VEVENT") != 1 {
+			t.Fatalf("not one event: %q", opened.ical)
+		}
+	})
 }
