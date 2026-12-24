@@ -32,6 +32,7 @@ public enum class ProtonErrorCode(public val wire: String) {
     SENDER_UNKNOWN("sender_unknown"),
     ORDINARY_DELIVERY_REQUIRES_CONSENT("ordinary_delivery_requires_consent"),
     CONFIDENTIAL_SEND_UNSUPPORTED("confidential_send_unsupported"),
+    CONTACT_UNREADABLE("contact_unreadable"),
     MESSAGE_TOO_LARGE("message_too_large"),
     SEND_FAILED("send_failed"),
     SEND_UNCERTAIN("send_uncertain"),
@@ -131,6 +132,7 @@ public sealed class ProtonException(public val wire: String) : Exception(wire) {
                 ProtonErrorCode.SENDER_UNKNOWN,
                 ProtonErrorCode.ORDINARY_DELIVERY_REQUIRES_CONSENT,
                 ProtonErrorCode.CONFIDENTIAL_SEND_UNSUPPORTED,
+                ProtonErrorCode.CONTACT_UNREADABLE,
                 ProtonErrorCode.MESSAGE_TOO_LARGE,
                 ProtonErrorCode.SEND_FAILED,
                 -> Send(wire)

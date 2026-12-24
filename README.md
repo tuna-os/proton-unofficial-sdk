@@ -612,7 +612,10 @@ A recipient's contact card is read under the spelling the card itself uses
 for the address, and only after its signature verifies against the
 account's keys. A card that does not verify refuses the send with
 `send_failed` instead of being ignored: it may be what pins the key or asks
-for encryption.
+for encryption. A card that verifies must also be clear about the address:
+when it does not name the address, or a `KEY`, `X-PM-*` or `EMAIL` line that
+matters for it cannot be read, the send is refused with `contact_unreadable`.
+Retrying does not help; the user has to correct the contact.
 
 A card that pins keys for the address decides which key is the recipient's.
 When the API offers keys for that address and none of them is pinned, the
@@ -764,6 +767,7 @@ Names are trimmed, 1–100 characters without control characters, else
 | `sender_unknown` | the sender is not one of the account's sending addresses |
 | `ordinary_delivery_requires_consent` | `delivery: "ordinary"` without `ordinary_confirmed` |
 | `confidential_send_unsupported` | `delivery: "secure"` but a recipient would get cleartext |
+| `contact_unreadable` | the recipient's contact has a key, setting or address that cannot be read: nothing was sent, and the contact has to be corrected first |
 | `message_too_large` | the server refuses the message size |
 | `send_failed` | definite send failure: nothing was sent, safe to retry |
 | `send_uncertain` | the submit may have delivered: never retry automatically |

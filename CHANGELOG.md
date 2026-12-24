@@ -14,6 +14,12 @@ All notable changes to this project are listed here. The format follows
   be written into a malformed `Content-ID` header, or cleaned up or dropped
   silently. Use `null` for no `cid`.
 
+- `send`: when the recipient's contact card has a key, a sending setting or an
+  address that cannot be read, or does not name the recipient's address, the
+  send is refused with the new code `contact_unreadable`
+  (`ProtonErrorCode.CONTACT_UNREADABLE`). Such lines were skipped, or gave
+  `send_failed` or `helper_failed`.
+
 ### Added
 
 - `contacts_sync`: the account's contacts in pages of up to 50, as decrypted
