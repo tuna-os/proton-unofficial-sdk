@@ -89,6 +89,19 @@ public class ProtonAccount internal constructor(
     /** What changed since [since] (an event id from `sync` or a previous poll). */
     public suspend fun events(since: String): ProtonEvents = decode(call("events") { put("since", since) })
 
+    /**
+     * One page of the address book as decrypted vCards, at most [limit]
+     * (1–50) contacts. Start at [page] 0 and pass each
+     * [ProtonContactsPage.nextPage] on. It lists everything every time:
+     * incremental sync is not included yet.
+     */
+    public suspend fun contactsSync(limit: Int, page: Int? = null): ProtonContactsPage = decode(
+        call("contacts_sync") {
+            put("limit", limit)
+            page?.let { put("page", it) }
+        },
+    )
+
     /** Fetches and decrypts one message into RFC 5322 bytes. */
     public suspend fun message(id: String): ProtonMessage {
         val result = call("message") { put("id", id) }

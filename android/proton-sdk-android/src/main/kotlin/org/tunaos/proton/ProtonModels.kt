@@ -137,6 +137,27 @@ public data class ProtonSearchResult(
     @SerialName("next_cursor") public val nextCursor: String? = null,
 )
 
+/** A contact of `contacts_sync`. */
+@Serializable
+public data class ProtonContact(
+    public val id: String,
+    /** The properties of the signed cards, their signatures checked; null without one. */
+    public val vcard: String? = null,
+    /** The properties of the cards nobody signed; null without one. Do not trust them like [vcard]. */
+    @SerialName("unverified_vcard") public val unverifiedVcard: String? = null,
+)
+
+@Serializable
+public data class ProtonContactsPage(
+    public val contacts: List<ProtonContact>,
+    /** Ids of contacts with a card that does not decrypt or verify; none of their data is returned. */
+    public val unreadable: List<String>,
+    /** Contacts in the address book. */
+    public val total: Int,
+    /** Pass as `page` for the next page; null at the end. */
+    @SerialName("next_page") public val nextPage: Int? = null,
+)
+
 /** The result of one `events` poll. */
 @Serializable
 public data class ProtonEvents(
