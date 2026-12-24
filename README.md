@@ -41,6 +41,8 @@ changes.
 - Folder, label and message-header sync with stable keyset paging, an id
   snapshot for reconciliation, and incremental changes from Proton's event
   log.
+- Reading contacts as decrypted vCards with checked signatures (all of
+  them; no incremental sync yet, and no writing).
 - Server-side search over message metadata: sender, recipient, subject or
   keyword, folder or label, date range, unread and starred.
 - A cheap `events` poll naming the folders and messages that changed, for
@@ -373,6 +375,34 @@ created or changed since, re-read rather than taken from a partial event.
 `refresh: true` — the server demanded a resync, or no longer knows `since`
 — means discard the deltas and sync from scratch; `event_id` is then the
 current one.
+
+### `contacts_sync`
+
+Request: `session`, `limit` (1–50, required), optional `page`
+(0–1 000 000, default 0).
+
+Result:
+
+| key          | value                                                            |
+|--------------|------------------------------------------------------------------|
+| `contacts`   | contact rows (below)                                             |
+| `unreadable` | ids of the page's contacts with a card that does not decrypt or verify; none of their data is returned |
+| `total`      | contacts in the address book                                     |
+| `next_page`  | pass as `page` for the next page, or `null` at the end           |
+| `session`    | see rotation                                                     |
+
+Contact row: `{"id", "vcard", "unverified_vcard"}`. A Proton contact is
+several cards: clear, signed, or encrypted and signed, under the user key.
+`vcard` is one vCard 4.0 with the properties of the signed cards, after
+their signatures are checked. `unverified_vcard` holds the properties of
+the cards nobody signed (clear or only encrypted). Either is `null` when the
+contact has no such card. Do not treat `unverified_vcard` as data the
+account vouches for.
+
+Each contact of a page is one request to Proton, so read the address book
+no more often than you need to. This op lists all contacts every time:
+incremental sync from the event log is not included yet. Pages are by
+position, so if `total` changes during a walk, start again from page 0.
 
 ### `search`
 
@@ -945,6 +975,10 @@ Hylki builds the helper from a submodule, offline, from `vendor/`:
   implemented; `secure` delivery refuses such recipients instead.
 - `all_ids` is skipped past 10 000 messages to stay inside the budget; use
   `since` for incremental sync.
+- `contacts_sync` vCards are rewritten by the
+  [go-vcard](https://github.com/emersion/go-vcard) parser go-proton-api
+  uses, which does not keep every escape: an unescaped `,` in a value comes
+  out as `\,`, and `\;` as `\\;`.
 - `search` covers metadata only; bodies and attachments are end-to-end
   encrypted (see `search`).
 - Not yet validated against a live account. To run the live check by hand,
