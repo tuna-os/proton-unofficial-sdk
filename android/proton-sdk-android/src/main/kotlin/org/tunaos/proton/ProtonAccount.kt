@@ -184,6 +184,65 @@ public class ProtonAccount internal constructor(
     }
 
     /**
+     * Lists every contact as a vCard, a page at a time ([cursor]), or with
+     * [since] (an earlier [ProtonContactsResult.eventId]) what changed.
+     */
+    public suspend fun contactsSync(cursor: String? = null, since: String? = null): ProtonContactsResult = decode(
+        call("contacts_sync") {
+            cursor?.let { put("cursor", it) }
+            since?.let { put("since", it) }
+        },
+    )
+
+    /**
+     * Creates a contact, or changes the contact [id]. Send back the vCard
+     * you were given with the changes in it: standard properties that are
+     * missing are removed, pinned keys and unknown properties are kept.
+     */
+    public suspend fun saveContact(vcard: String, id: String? = null): ProtonContact =
+        protonJson.decodeFromJsonElement(
+            call("contact_save") {
+                put("vcard", vcard)
+                id?.let { put("id", it) }
+            }.getValue("contact"),
+        )
+
+    /** Deletes at most 50 contacts for good. */
+    public suspend fun deleteContacts(ids: List<String>): List<ProtonOutcome> =
+        outcomes(call("contact_delete") { put("ids", strings(ids)) })
+
+    /** The account's calendars. */
+    public suspend fun calendars(): List<ProtonCalendar> =
+        protonJson.decodeFromJsonElement(call("calendars") {}.getValue("calendars"))
+
+    /**
+     * The events that touch [startMs] until [endMs] (epoch milliseconds, at
+     * most 400 days), a page at a time. A series comes with every changed
+     * occurrence of it, also those outside the range.
+     */
+    public suspend fun calendarEvents(
+        calendar: String,
+        startMs: Long,
+        endMs: Long,
+        cursor: String? = null,
+    ): ProtonCalendarEventsResult = decode(
+        call("calendar_events") {
+            put("calendar", calendar)
+            put("start_ms", startMs)
+            put("end_ms", endMs)
+            cursor?.let { put("cursor", it) }
+        },
+    )
+
+    /** What changed in [calendar] since [since], an event id of [calendarEvents] for the same calendar. */
+    public suspend fun calendarChanges(calendar: String, since: String): ProtonCalendarEventsResult = decode(
+        call("calendar_events") {
+            put("calendar", calendar)
+            put("since", since)
+        },
+    )
+
+    /**
      * Logs the session out server-side. Idempotent; afterwards this account
      * refuses every request with [ProtonErrorCode.SESSION_REVOKED].
      */
