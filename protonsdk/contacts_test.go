@@ -10,6 +10,7 @@ import (
 	"time"
 
 	proton "github.com/ProtonMail/go-proton-api"
+	"github.com/ProtonMail/gopenpgp/v2/crypto"
 	"github.com/emersion/go-vcard"
 )
 
@@ -206,5 +207,144 @@ func TestContactsSyncRefusesBadRequests(t *testing.T) {
 		if reply := Request(tc.request); !strings.Contains(reply, `"code":"`+tc.code+`"`) {
 			t.Errorf("%s: reply = %s", name, reply)
 		}
+	}
+}
+
+// rawCard builds a card that stores text as it is. The signature, if the type
+// has one, covers signedText.
+func (a account) rawCard(t *testing.T, cardType proton.CardType, text, signedText string) *proton.Card {
+	t.Helper()
+	card := &proton.Card{Type: cardType, Data: text}
+	if cardType&proton.CardTypeSigned != 0 {
+		sig, err := a.userKR.SignDetached(crypto.NewPlainMessageFromString(signedText))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if card.Signature, err = sig.GetArmored(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if cardType&proton.CardTypeEncrypted != 0 {
+		enc, err := a.userKR.Encrypt(crypto.NewPlainMessageFromString(text), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if card.Data, err = enc.GetArmored(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return card
+}
+
+func vcardOf(lines ...string) string {
+	return "BEGIN:VCARD\r\nVERSION:4.0\r\n" + strings.Join(lines, "\r\n") + "\r\nEND:VCARD\r\n"
+}
+
+func syncOne(t *testing.T, cards func(account) []*proton.Card) (map[string]any, string) {
+	t.Helper()
+	f := newFixture(t)
+	f.user("alice")
+	alice := f.account("alice")
+	id := alice.contact(t, "a", cards(alice)...)
+	return result(t, call(t, map[string]any{"op": "contacts_sync", "session": loginAs(t, "alice"), "limit": 50})), id
+}
+
+// Proton's web client signs a signed-only card without the spaces and tabs
+// that end its lines, and stores it with them.
+func TestContactsSyncVerifiesCardsSignedWithoutTrailingSpaces(t *testing.T) {
+	for name, tc := range map[string]struct{ stored, signed string }{
+		"value ending in a space": {vcardOf("FN:Ada "), vcardOf("FN:Ada")},
+		"value ending in a tab":   {vcardOf("FN:Ada\t"), vcardOf("FN:Ada")},
+		"fold after a space":      {vcardOf("FN:Ada ", " Lovelace"), vcardOf("FN:Ada", " Lovelace")},
+		"bare line feeds": {
+			strings.ReplaceAll(vcardOf("FN:Ada "), "\r\n", "\n"),
+			strings.ReplaceAll(vcardOf("FN:Ada"), "\r\n", "\n"),
+		},
+		// Other clients sign the text as they store it.
+		"signed as stored": {vcardOf("FN:Ada "), vcardOf("FN:Ada ")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, id := syncOne(t, func(a account) []*proton.Card {
+				return []*proton.Card{a.rawCard(t, proton.CardTypeSigned, tc.stored, tc.signed)}
+			})
+			if len(got["unreadable"].([]any)) != 0 {
+				t.Fatalf("unreadable = %v", got["unreadable"])
+			}
+			want := strings.ReplaceAll(strings.ReplaceAll(tc.stored, "\r\n", "\n"), "\n", "\r\n")
+			if row := contactRow(t, got, id); row["vcard"] != want {
+				t.Fatalf("vcard = %q, want %q", row["vcard"], want)
+			}
+		})
+	}
+}
+
+// The properties come back as the cards hold them, not as a parser would
+// write them again.
+func TestContactsSyncKeepsPropertyLinesVerbatim(t *testing.T) {
+	lines := []string{
+		`ADR;LABEL="1 Main St; Town: X":;;1 Main St;Town;;;`,
+		`ADR;LABEL="1 Main St, Town":;;1 Main St;Town;;;`,
+		`EMAIL;X-A="a:b":a@b.c`,
+		`N;SORT-AS="Harten","Rene":van der Harten;Rene;;;`,
+		`ORG:Acme\; Inc`,
+		`CATEGORIES:Friends,Work`,
+		`NOTE:one\Ntwo, three`,
+		`item1.TEL;HOME:123`,
+		`X-LONG:folded`,
+		`  line`,
+	}
+	both := proton.CardTypeEncrypted | proton.CardTypeSigned
+	for name, cardType := range map[string]proton.CardType{
+		"clear": proton.CardTypeClear, "signed": proton.CardTypeSigned,
+		"encrypted": proton.CardTypeEncrypted, "encrypted and signed": both,
+	} {
+		t.Run(name, func(t *testing.T) {
+			text := vcardOf(lines...)
+			got, id := syncOne(t, func(a account) []*proton.Card {
+				return []*proton.Card{a.rawCard(t, cardType, text, text)}
+			})
+			key := "unverified_vcard"
+			if cardType&proton.CardTypeSigned != 0 {
+				key = "vcard"
+			}
+			if row := contactRow(t, got, id); row[key] != text {
+				t.Fatalf("%s = %q, want %q", key, row[key], text)
+			}
+		})
+	}
+}
+
+func TestContactsSyncMergesCardsIntoOneVCard(t *testing.T) {
+	first := "begin:vcard\r\nVERSION:4.0\r\nFN:Ada\r\nend:vcard"
+	second := vcardOf("NOTE:n") + "\r\n"
+	got, id := syncOne(t, func(a account) []*proton.Card {
+		return []*proton.Card{
+			a.rawCard(t, proton.CardTypeSigned, first, first),
+			a.rawCard(t, proton.CardTypeSigned, second, second),
+		}
+	})
+	if row := contactRow(t, got, id); row["vcard"] != vcardOf("FN:Ada", "NOTE:n") {
+		t.Fatalf("vcard = %q", row["vcard"])
+	}
+}
+
+// A card that is not exactly one vCard is not passed on in part.
+func TestContactsSyncReportsABrokenVCardAsUnreadable(t *testing.T) {
+	for name, text := range map[string]string{
+		"no begin":      "FN:Ada\r\nEND:VCARD\r\n",
+		"no end":        "BEGIN:VCARD\r\nFN:Ada\r\n",
+		"two cards":     vcardOf("FN:Ada") + vcardOf("FN:Eve"),
+		"nested begin":  vcardOf("BEGIN:VCARD", "FN:Ada"),
+		"text past end": vcardOf("FN:Ada") + "NOTE:x\r\n",
+		"empty":         "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, id := syncOne(t, func(a account) []*proton.Card {
+				return []*proton.Card{a.rawCard(t, proton.CardTypeClear, text, "")}
+			})
+			if unreadable := stringsOf(t, got["unreadable"]); !slices.Equal(unreadable, []string{id}) {
+				t.Fatalf("unreadable = %v, contacts = %v", unreadable, got["contacts"])
+			}
+		})
 	}
 }

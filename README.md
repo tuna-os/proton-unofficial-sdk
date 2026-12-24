@@ -386,7 +386,7 @@ Result:
 | key          | value                                                            |
 |--------------|------------------------------------------------------------------|
 | `contacts`   | contact rows (below)                                             |
-| `unreadable` | ids of the page's contacts with a card that does not decrypt or verify; none of their data is returned |
+| `unreadable` | ids of the page's contacts with a card that does not decrypt, verify or hold one vCard; none of their data is returned |
 | `total`      | contacts in the address book                                     |
 | `next_page`  | pass as `page` for the next page, or `null` at the end           |
 | `session`    | see rotation                                                     |
@@ -398,6 +398,12 @@ their signatures are checked. `unverified_vcard` holds the properties of
 the cards nobody signed (clear or only encrypted). Either is `null` when the
 contact has no such card. Do not treat `unverified_vcard` as data the
 account vouches for.
+
+The property lines are the cards' own, folds, quotes and escapes included;
+only the line endings become CRLF, and each vCard gets one `BEGIN`, `VERSION`
+and `END`. A card that is not exactly one vCard makes its contact unreadable.
+As in Proton's web client, the signature of a card that is only signed may
+leave out the spaces and tabs that end its lines.
 
 Each contact of a page is one request to Proton, so read the address book
 no more often than you need to. This op lists all contacts every time:
@@ -975,10 +981,6 @@ Hylki builds the helper from a submodule, offline, from `vendor/`:
   implemented; `secure` delivery refuses such recipients instead.
 - `all_ids` is skipped past 10 000 messages to stay inside the budget; use
   `since` for incremental sync.
-- `contacts_sync` vCards are rewritten by the
-  [go-vcard](https://github.com/emersion/go-vcard) parser go-proton-api
-  uses, which does not keep every escape: an unescaped `,` in a value comes
-  out as `\,`, and `\;` as `\\;`.
 - `search` covers metadata only; bodies and attachments are end-to-end
   encrypted (see `search`).
 - Not yet validated against a live account. To run the live check by hand,

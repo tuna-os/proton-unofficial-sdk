@@ -6,7 +6,6 @@ import (
 
 	proton "github.com/ProtonMail/go-proton-api"
 	"github.com/ProtonMail/gopenpgp/v2/crypto"
-	"github.com/emersion/go-vcard"
 )
 
 // Every contact on a page is one request of its own (the listing carries no
@@ -93,36 +92,124 @@ func (s *apiSession) contactsSync(ctx context.Context, limit, page int) envelope
 // contactRowOf merges a contact's signed cards into vcard and the others
 // into unverified_vcard, so that what nobody signed cannot pass for what the
 // account did. It reports false when any card fails to open or verify, a
-// parser panic included: one broken contact must not fail the page.
+// panic included: one broken contact must not fail the page.
 func contactRowOf(userKR *crypto.KeyRing, cards proton.Cards) (row map[string]any, ok bool) {
 	defer func() {
 		if recover() != nil {
 			row, ok = nil, false
 		}
 	}()
-	var signed, unsigned proton.Cards
+	// A list stays nil, and its vCard null, until a card belongs to it.
+	var signed, unsigned []string
 	for _, card := range cards {
-		if card.Type&proton.CardTypeSigned != 0 {
-			signed = append(signed, card)
-		} else {
-			unsigned = append(unsigned, card)
-		}
-	}
-	row = map[string]any{}
-	for key, part := range map[string]proton.Cards{"vcard": signed, "unverified_vcard": unsigned} {
-		if len(part) == 0 {
-			row[key] = nil
-			continue
-		}
-		merged, err := part.Merge(userKR)
+		text, err := openCard(userKR, card)
 		if err != nil {
 			return nil, false
 		}
-		var text strings.Builder
-		if err := vcard.NewEncoder(&text).Encode(merged); err != nil {
+		properties, ok := cardProperties(text)
+		if !ok {
 			return nil, false
 		}
-		row[key] = text.String()
+		list := &unsigned
+		if card.Type&proton.CardTypeSigned != 0 {
+			list = &signed
+		}
+		if *list == nil {
+			*list = []string{"BEGIN:VCARD", "VERSION:4.0"}
+		}
+		*list = append(*list, properties...)
 	}
-	return row, true
+	return map[string]any{"vcard": closeVCard(signed), "unverified_vcard": closeVCard(unsigned)}, true
+}
+
+func closeVCard(lines []string) any {
+	if lines == nil {
+		return nil
+	}
+	return strings.Join(append(lines, "END:VCARD"), "\r\n") + "\r\n"
+}
+
+// openCard returns a card's text, decrypted and with its signature checked as
+// its type says. go-proton-api does the same, but returns only what its vCard
+// parser keeps, and that parser drops quotes, escapes and whole lines.
+func openCard(userKR *crypto.KeyRing, card *proton.Card) (string, error) {
+	text := card.Data
+	if card.Type&proton.CardTypeEncrypted != 0 {
+		message, err := crypto.NewPGPMessageFromArmored(text)
+		if err != nil {
+			return "", err
+		}
+		plain, err := userKR.Decrypt(message, nil, crypto.GetUnixTime())
+		if err != nil {
+			return "", err
+		}
+		text = plain.GetString()
+	}
+	if card.Type&proton.CardTypeSigned == 0 {
+		return text, nil
+	}
+	signature, err := crypto.NewPGPSignatureFromArmored(card.Signature)
+	if err != nil {
+		return "", err
+	}
+	verify := func(signed string) error {
+		return userKR.VerifyDetached(crypto.NewPlainMessageFromString(signed), signature, crypto.GetUnixTime())
+	}
+	err = verify(text)
+	// Proton's web client signs a card that is only signed without the
+	// spaces and tabs that end its lines, but stores it with them.
+	if err != nil && card.Type&proton.CardTypeEncrypted == 0 {
+		err = verify(trimLineEnds(text))
+	}
+	return text, err
+}
+
+func trimLineEnds(text string) string {
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		lines[i] = strings.TrimRight(line, " \t\r")
+	}
+	return strings.Join(lines, "\n")
+}
+
+// cardProperties returns the lines of a card's properties as they stand,
+// folds included, without BEGIN, VERSION and END.
+func cardProperties(text string) ([]string, bool) {
+	// Unfold, keeping each property's own lines.
+	var properties [][]string
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimRight(line, "\r")
+		switch {
+		case line == "":
+		case (line[0] == ' ' || line[0] == '\t') && len(properties) > 0:
+			last := len(properties) - 1
+			properties[last] = append(properties[last], line)
+		default:
+			properties = append(properties, []string{line})
+		}
+	}
+	if len(properties) < 2 || !isLine(properties[0], "BEGIN:VCARD") || !isLine(properties[len(properties)-1], "END:VCARD") {
+		return nil, false
+	}
+	lines := []string{}
+	for _, property := range properties[1 : len(properties)-1] {
+		name := property[0]
+		if end := strings.IndexAny(name, ";:"); end >= 0 {
+			name = name[:end]
+		}
+		switch {
+		case strings.EqualFold(name, "BEGIN"), strings.EqualFold(name, "END"):
+			return nil, false
+		case strings.EqualFold(name, "VERSION"):
+		default:
+			lines = append(lines, property...)
+		}
+	}
+	return lines, true
+}
+
+// isLine reports whether a property is the one line want, give or take case
+// and trailing spaces.
+func isLine(property []string, want string) bool {
+	return len(property) == 1 && strings.EqualFold(strings.TrimRight(property[0], " \t"), want)
 }
