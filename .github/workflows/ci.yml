@@ -78,6 +78,17 @@ jobs:
           go vet ./...
           go vet -tags tools .
 
+      - name: Staticcheck
+        # The version go.mod pins, from vendor/. The live tests are behind a
+        # build tag, so they get a run of their own.
+        if: matrix.runner == 'ubuntu-latest'
+        env:
+          GOFLAGS: -mod=vendor
+          GOPROXY: 'off'
+        run: |
+          go run honnef.co/go/tools/cmd/staticcheck ./...
+          go run honnef.co/go/tools/cmd/staticcheck -tags live ./...
+
       - name: Test
         env:
           GOFLAGS: -mod=vendor

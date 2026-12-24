@@ -794,6 +794,8 @@ is offline, from `vendor/`:
 gofmt -l protonsdk cmd tools.go           # must print nothing
 go vet -mod=vendor ./...
 go vet -mod=vendor -tags tools .          # tools.go is behind a build tag
+GOFLAGS=-mod=vendor go run honnef.co/go/tools/cmd/staticcheck ./...
+GOFLAGS=-mod=vendor go run honnef.co/go/tools/cmd/staticcheck -tags live ./...
 go test -mod=vendor ./...
 go build -mod=vendor -trimpath -o proton-helper ./cmd/proton-helper
 ```
@@ -917,7 +919,11 @@ Hylki builds the helper from a submodule, offline, from `vendor/`:
   generator and the `bind/seq` runtime always match. Minimum version
   selection takes `x/crypto`, `x/net`, `x/sys` and `x/text` to the versions
   it requires.
-- `vendor/` (~51 MiB) is committed for offline builds (Hylki's Flatpak).
+- `honnef.co/go/tools` (staticcheck, the linter CI runs) is pinned by the
+  `tool` directive in `go.mod`, not by `tools.go`: `go vet` refuses an
+  import of a program. It is a development tool; the library and the helper
+  do not link it.
+- `vendor/` (~54 MiB) is committed for offline builds (Hylki's Flatpak).
   About two thirds of it is the test server's own dependencies: `go mod
   vendor` includes test imports, though the library links none of them.
   After any `go.mod` change run `go mod tidy && go mod vendor` and commit
