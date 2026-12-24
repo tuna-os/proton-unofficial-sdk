@@ -84,16 +84,6 @@ func list(v any) []any { l, _ := v.([]any); return l }
 
 func str(v any) string { s, _ := v.(string); return s }
 
-func idsOf(messages []any) []string {
-	var ids []string
-	for _, m := range messages {
-		if row, ok := m.(map[string]any); ok {
-			ids = append(ids, str(row["id"]))
-		}
-	}
-	return ids
-}
-
 // outcomesOK fails when a batch op reports a per-id code.
 func outcomesOK(t *testing.T, result map[string]any) {
 	t.Helper()
