@@ -19,9 +19,10 @@ All notable changes to this project are listed here. The format follows
 - `contacts_sync`: the account's contacts in pages of up to 50, as decrypted
   vCards with checked signatures, property lines as the cards hold them;
   unsigned data is kept apart and a contact
-  that does not decrypt or verify is named as unreadable. It lists all
-  contacts; incremental sync is not included yet. In the Android library it
-  is `ProtonAccount.contactsSync`.
+  that does not decrypt or verify is named as unreadable. `since` names the
+  contacts changed or deleted since an event id (page 0 returns the first
+  one), and `ids` reads up to 50 of them. In the Android library these are
+  `ProtonAccount.contactsSync`, `contactChanges` and `contacts`.
 - Opt-in live test (`-tags live`), `cmd/proton-live-login` and
   `docs/live-testing.md` for verifying against a real account by hand.
 

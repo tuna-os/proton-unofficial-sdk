@@ -41,8 +41,8 @@ changes.
 - Folder, label and message-header sync with stable keyset paging, an id
   snapshot for reconciliation, and incremental changes from Proton's event
   log.
-- Reading contacts as decrypted vCards with checked signatures (all of
-  them; no incremental sync yet, and no writing).
+- Reading contacts as decrypted vCards with checked signatures, and
+  incremental changes from Proton's event log (no writing).
 - Server-side search over message metadata: sender, recipient, subject or
   keyword, folder or label, date range, unread and starred.
 - A cheap `events` poll naming the folders and messages that changed, for
@@ -378,10 +378,15 @@ current one.
 
 ### `contacts_sync`
 
-Request: `session`, `limit` (1–50, required), optional `page`
-(0–1 000 000, default 0).
+Request: `session` and exactly one of three modes; anything else is
+`invalid_request`:
 
-Result:
+- `limit` (1–50), optional `page` (0–1 000 000, default 0): list the address
+  book.
+- `since` (an event id): name what changed.
+- `ids` (1–50 contact ids): read those contacts.
+
+Result of a listing:
 
 | key          | value                                                            |
 |--------------|------------------------------------------------------------------|
@@ -389,7 +394,28 @@ Result:
 | `unreadable` | ids of the page's contacts with a card that does not decrypt, verify or hold one vCard; none of their data is returned |
 | `total`      | contacts in the address book                                     |
 | `next_page`  | pass as `page` for the next page, or `null` at the end           |
+| `event_id`   | page 0 only: pass as `since` to get the changes from before the listing on |
 | `session`    | see rotation                                                     |
+
+Result of `since`:
+
+| key        | value                                                             |
+|------------|-------------------------------------------------------------------|
+| `event_id` | pass as `since` next time                                         |
+| `refresh`  | `true`: the changes cannot be told; list the address book again   |
+| `more`     | `true`: more events wait, call again                              |
+| `updated`  | ids of contacts created or changed; read them with `ids`          |
+| `deleted`  | ids of contacts deleted                                           |
+| `session`  | see rotation                                                      |
+
+The last action on an id wins. With `refresh`, `more` is `false` and both
+lists are empty. The shape of contact events has not yet been checked
+against a real account
+([#3](https://github.com/tuna-os/proton-unofficial-sdk/issues/3)).
+
+Result of `ids`: `contacts`, `unreadable` and `session` as in a listing, and
+`deleted`, the ids the server no longer has. Only a not-found answer puts an
+id there; any other error fails the call.
 
 Contact row: `{"id", "vcard", "unverified_vcard"}`. A Proton contact is
 several cards: clear, signed, or encrypted and signed, under the user key.
@@ -405,9 +431,9 @@ and `END`. A card that is not exactly one vCard makes its contact unreadable.
 As in Proton's web client, the signature of a card that is only signed may
 leave out the spaces and tabs that end its lines.
 
-Each contact of a page is one request to Proton, so read the address book
-no more often than you need to. This op lists all contacts every time:
-incremental sync from the event log is not included yet. Pages are by
+Each contact read is one request to Proton, so list the whole address book
+only the first time and on `refresh`, and ask with `since` no more often
+than Proton's apps poll. Pages are by
 position, so if `total` changes during a walk, start again from page 0.
 
 ### `search`
@@ -983,6 +1009,9 @@ Hylki builds the helper from a submodule, offline, from `vendor/`:
   `since` for incremental sync.
 - `search` covers metadata only; bodies and attachments are end-to-end
   encrypted (see `search`).
+- Contacts are read-only. The shape of contact events, and the answer for a
+  contact that no longer exists, have not been checked against a real
+  account.
 - Not yet validated against a live account. To run the live check by hand,
   see [docs/live-testing.md](docs/live-testing.md).
 

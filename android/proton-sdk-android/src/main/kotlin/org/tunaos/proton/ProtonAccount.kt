@@ -92,8 +92,8 @@ public class ProtonAccount internal constructor(
     /**
      * One page of the address book as decrypted vCards, at most [limit]
      * (1–50) contacts. Start at [page] 0 and pass each
-     * [ProtonContactsPage.nextPage] on. It lists everything every time:
-     * incremental sync is not included yet.
+     * [ProtonContactsPage.nextPage] on. Keep page 0's
+     * [ProtonContactsPage.eventId] to ask [contactChanges] from.
      */
     public suspend fun contactsSync(limit: Int, page: Int? = null): ProtonContactsPage = decode(
         call("contacts_sync") {
@@ -101,6 +101,18 @@ public class ProtonAccount internal constructor(
             page?.let { put("page", it) }
         },
     )
+
+    /**
+     * The ids of the contacts created, changed or deleted since [since], an
+     * event id from [contactsSync] or an earlier call. Read the changed ones
+     * with [contacts].
+     */
+    public suspend fun contactChanges(since: String): ProtonContactChanges =
+        decode(call("contacts_sync") { put("since", since) })
+
+    /** The contacts [ids] name (1–50), as [contactsSync] returns them. */
+    public suspend fun contacts(ids: List<String>): ProtonContacts =
+        decode(call("contacts_sync") { put("ids", strings(ids)) })
 
     /** Fetches and decrypts one message into RFC 5322 bytes. */
     public suspend fun message(id: String): ProtonMessage {
