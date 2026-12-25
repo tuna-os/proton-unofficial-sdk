@@ -731,6 +731,9 @@ Result:
 | `changes`     | only with `since`, otherwise `null`: `{"refresh", "more", "deleted", "updated"}` as in `sync`, with contact rows in `updated` |
 | `session`     | see rotation                                                            |
 
+A listing that meets a contact id that is not URL-safe base64 fails with
+`invalid_id` instead of leaving the contact out.
+
 A contact may come twice in a listing when others were deleted meanwhile;
 take the later row. An id in `all_ids` that no page brought and no later
 change deletes means the list moved in a way the paging cannot see: list

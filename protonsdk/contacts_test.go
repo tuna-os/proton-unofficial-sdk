@@ -353,6 +353,30 @@ func TestContactsSyncPagesWithoutLosingAContact(t *testing.T) {
 	}
 }
 
+func TestContactsSyncFailsAPageWithAnIDItCannotReport(t *testing.T) {
+	f := newFixture(t)
+	f.user("alice")
+	session := loginAs(t, "alice")
+	own := f.account("alice").userKR
+	book := newAddressBook(f)
+	one := signedCard(t, own, card("UID:u", "FN:Same"))
+	// Past the first reply's 200 contacts: the first call meets the bad id
+	// only in all_ids, the second only in the export.
+	for i := range 200 {
+		book.add(fmt.Sprintf("c%d", i), one)
+	}
+	book.add("a/b", one)
+
+	for name, request := range map[string]map[string]any{
+		"all_ids": {"op": "contacts_sync", "session": session},
+		"export":  {"op": "contacts_sync", "session": session, "cursor": "4-201"},
+	} {
+		if got := errorCode(t, call(t, request)); got != "invalid_id" {
+			t.Errorf("%s: code = %v, want invalid_id", name, got)
+		}
+	}
+}
+
 func TestContactsSyncReplaysTheEventLog(t *testing.T) {
 	f := newFixture(t)
 	f.user("alice")
