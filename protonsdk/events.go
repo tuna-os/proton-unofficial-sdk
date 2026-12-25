@@ -2,6 +2,7 @@ package protonsdk
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -43,6 +44,7 @@ func (s *apiSession) events(ctx context.Context, since string) envelope {
 	var log messageLog
 	folders := map[string]bool{}
 	foldersChanged := false
+	ctx, seen := watchResponses(ctx)
 	eventID, refresh, more, err := s.walkEvents(ctx, since, func(event proton.Event) {
 		if len(event.Labels) > 0 {
 			foldersChanged = true
@@ -62,10 +64,21 @@ func (s *apiSession) events(ctx context.Context, since string) envelope {
 	if err != nil {
 		return s.failErr(err)
 	}
+	// The same log carries the account's contacts and calendars, so one poll
+	// serves all three.
+	contactsChanged, calendarsChanged := refresh, refresh
+	for _, body := range seen.bodies {
+		var event coreEvent
+		if json.Unmarshal(body, &event) == nil {
+			contactsChanged = contactsChanged || event.contactsChanged()
+			calendarsChanged = calendarsChanged || event.calendarsChanged()
+		}
+	}
 	if refresh {
 		return s.ok(map[string]any{
 			"event_id": eventID, "refresh": true, "more": false, "folders_changed": true,
 			"mail_changed": []string{}, "updated": []string{}, "deleted": []string{},
+			"contacts_changed": contactsChanged, "calendars_changed": calendarsChanged,
 		})
 	}
 	deleted, updated := log.split()
@@ -77,6 +90,7 @@ func (s *apiSession) events(ctx context.Context, since string) envelope {
 	return s.ok(map[string]any{
 		"event_id": eventID, "refresh": false, "more": more, "folders_changed": foldersChanged,
 		"mail_changed": changed, "updated": orEmpty(updated), "deleted": orEmpty(deleted),
+		"contacts_changed": contactsChanged, "calendars_changed": calendarsChanged,
 	})
 }
 

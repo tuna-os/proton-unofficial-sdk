@@ -107,60 +107,19 @@ class ProtonAccountTest {
     @Test
     fun contactsSyncDecodesAPage() = runTest {
         val transport = FakeTransport(
-            """{"version":1,"result":{"contacts":[{"id":"c1","vcard":"BEGIN:VCARD","unverified_vcard":null}],"unreadable":["c2"],"total":3,"next_page":1,"event_id":"ev1","session":${session("2")}}}""",
+            """{"version":1,"result":{"contacts":[{"id":"c1","vcard":"BEGIN:VCARD","signature":"verified","unverified_vcard":null},{"id":"c2","vcard":"BEGIN:VCARD","unverified_vcard":"X","code":"decryption_failed"}],"total":3,"next_cursor":"1-3","session":${session("2")}}}""",
         )
         val account = ProtonClient(transport, StandardTestDispatcher(testScheduler)).account(ProtonSession(session("1")), RecordingStore())
 
-        val page = account.contactsSync(limit = 2)
+        val page = account.contactsSync()
 
-        assertEquals(listOf(ProtonContact(id = "c1", vcard = "BEGIN:VCARD")), page.contacts)
-        assertEquals(listOf("c2"), page.unreadable)
+        assertEquals(ProtonContact(id = "c1", vcard = "BEGIN:VCARD", signature = ProtonSignature.VERIFIED), page.contacts[0])
+        assertEquals("X", page.contacts[1].unverifiedVcard)
+        assertEquals("decryption_failed", page.contacts[1].code)
         assertEquals(3, page.total)
-        assertEquals(1, page.nextPage)
-        assertEquals("ev1", page.eventId)
+        assertEquals("1-3", page.nextCursor)
         assertEquals("contacts_sync", transport.requests[0].getValue("op").jsonPrimitive.content)
-        assertFalse("page" in transport.requests[0])
-    }
-
-    @Test
-    fun contactChangesAndContactsByIdDecode() = runTest {
-        val transport = FakeTransport(
-            """{"version":1,"result":{"event_id":"ev2","refresh":false,"more":true,"updated":["c1"],"deleted":["c2"],"session":${session("2")}}}""",
-            """{"version":1,"result":{"contacts":[{"id":"c1","vcard":"BEGIN:VCARD"}],"unreadable":[],"deleted":["c3"],"session":${session("3")}}}""",
-        )
-        val account = ProtonClient(transport, StandardTestDispatcher(testScheduler)).account(ProtonSession(session("1")), RecordingStore())
-
-        val changes = account.contactChanges("ev1")
-        val read = account.contacts(listOf("c1", "c3"))
-
-        assertEquals(ProtonContactChanges("ev2", refresh = false, more = true, updated = listOf("c1"), deleted = listOf("c2")), changes)
-        assertEquals(listOf(ProtonContact(id = "c1", vcard = "BEGIN:VCARD")), read.contacts)
-        assertEquals(listOf("c3"), read.deleted)
-        assertEquals("ev1", transport.requests[0].getValue("since").jsonPrimitive.content)
-        assertEquals(2, transport.requests[1].getValue("ids").jsonArray.size)
-        assertFalse("limit" in transport.requests[1])
-    }
-
-    @Test
-    fun contactSaveAndDeleteDecode() = runTest {
-        val transport = FakeTransport(
-            """{"version":1,"result":{"id":"c1","contact":{"id":"c1","vcard":"BEGIN:VCARD","unverified_vcard":null},"session":${session("2")}}}""",
-            """{"version":1,"result":{"outcomes":[{"id":"c1","code":null},{"id":"c2","code":"request_failed"}],"session":${session("3")}}}""",
-            """{"version":1,"error":{"code":"contact_unreadable","session":${session("4")}}}""",
-        )
-        val account = ProtonClient(transport, StandardTestDispatcher(testScheduler)).account(ProtonSession(session("1")), RecordingStore())
-
-        val saved = account.saveContact("BEGIN:VCARD")
-        val outcomes = account.deleteContacts(listOf("c1", "c2"))
-        val error = assertFailsWith<ProtonException.Content> { account.saveContact("BEGIN:VCARD", id = "c3") }
-
-        assertEquals(ProtonContactSaved("c1", ProtonContact(id = "c1", vcard = "BEGIN:VCARD")), saved)
-        assertEquals(listOf(true, false), outcomes.map { it.isApplied })
-        assertEquals(ProtonErrorCode.CONTACT_UNREADABLE, error.code)
-        assertEquals("contact_save", transport.requests[0].getValue("op").jsonPrimitive.content)
-        assertFalse("id" in transport.requests[0])
-        assertEquals("contact_delete", transport.requests[1].getValue("op").jsonPrimitive.content)
-        assertEquals("c3", transport.requests[2].getValue("id").jsonPrimitive.content)
+        assertFalse("cursor" in transport.requests[0])
     }
 
     @Test

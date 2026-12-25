@@ -137,61 +137,6 @@ public data class ProtonSearchResult(
     @SerialName("next_cursor") public val nextCursor: String? = null,
 )
 
-/** A contact of `contacts_sync`. */
-@Serializable
-public data class ProtonContact(
-    public val id: String,
-    /** The properties of the signed cards, their signatures checked; null without one. */
-    public val vcard: String? = null,
-    /** The properties of the cards nobody signed; null without one. Do not trust them like [vcard]. */
-    @SerialName("unverified_vcard") public val unverifiedVcard: String? = null,
-)
-
-/** A contact as `contact_save` stored it. */
-@Serializable
-public data class ProtonContactSaved(
-    public val id: String,
-    public val contact: ProtonContact,
-)
-
-@Serializable
-public data class ProtonContactsPage(
-    public val contacts: List<ProtonContact>,
-    /** Ids of contacts with a card that does not decrypt or verify; none of their data is returned. */
-    public val unreadable: List<String>,
-    /** Contacts in the address book. */
-    public val total: Int,
-    /** Pass as `page` for the next page; null at the end. */
-    @SerialName("next_page") public val nextPage: Int? = null,
-    /** On page 0 only: ask for changes from here once the walk is done. */
-    @SerialName("event_id") public val eventId: String? = null,
-)
-
-/** What changed in the address book since an event id. */
-@Serializable
-public data class ProtonContactChanges(
-    /** Ask from here next time. */
-    @SerialName("event_id") public val eventId: String,
-    /** The changes cannot be told: list the address book again. */
-    public val refresh: Boolean,
-    /** More events wait: ask again right away. */
-    public val more: Boolean,
-    /** Ids of contacts created or changed. */
-    public val updated: List<String>,
-    /** Ids of contacts deleted. */
-    public val deleted: List<String>,
-)
-
-/** Contacts read by id. */
-@Serializable
-public data class ProtonContacts(
-    public val contacts: List<ProtonContact>,
-    /** Ids of contacts with a card that does not decrypt or verify; none of their data is returned. */
-    public val unreadable: List<String>,
-    /** Ids the server no longer has. */
-    public val deleted: List<String>,
-)
-
 /** The result of one `events` poll. */
 @Serializable
 public data class ProtonEvents(
@@ -208,6 +153,137 @@ public data class ProtonEvents(
     /** Ids created or changed: also refresh whatever local folder holds them. */
     public val updated: List<String>,
     public val deleted: List<String>,
+    /** Contacts changed: [ProtonAccount.contactsSync] with its own event id. */
+    @SerialName("contacts_changed") public val contactsChanged: Boolean = false,
+    /** A calendar was added, removed or changed (not its events): list [ProtonAccount.calendars] again. */
+    @SerialName("calendars_changed") public val calendarsChanged: Boolean = false,
+)
+
+/** What the signatures of a contact or an event are worth. A value this wrapper predates reads as [MISSING]. */
+@Serializable
+public enum class ProtonSignature {
+    /** The account's own keys signed everything that matters. */
+    @SerialName("verified") VERIFIED,
+
+    /** Every signature fits, but someone else made one: see [ProtonCalendarEvent.signedBy]. */
+    @SerialName("other_signer") OTHER_SIGNER,
+
+    /** Something is not signed, or its author's key is not known. */
+    @SerialName("missing") MISSING,
+
+    /** A signature does not fit the content. */
+    @SerialName("invalid") INVALID,
+}
+
+/** A contact as `contacts_sync` and `contact_save` return it. */
+@Serializable
+public data class ProtonContact(
+    public val id: String,
+    public val uid: String = "",
+    /** One decrypted vCard. Untrusted input unless [signature] is [ProtonSignature.VERIFIED]. */
+    public val vcard: String,
+    public val signature: ProtonSignature = ProtonSignature.MISSING,
+    /** The part of [vcard] that no valid signature covers; null when there is none. */
+    @SerialName("unverified_vcard") public val unverifiedVcard: String? = null,
+    /** Names of the properties no valid signature covers. */
+    @SerialName("unsigned_fields") public val unsignedFields: List<String> = emptyList(),
+    /** Why a part is missing from [vcard], or null. */
+    public val code: String? = null,
+    /** The name in Proton's index, neither encrypted nor signed. */
+    @SerialName("server_name") public val serverName: String = "",
+    @SerialName("modified_ms") public val modifiedMs: Long = 0,
+)
+
+@Serializable
+public data class ProtonContactChanges(
+    /** List the contacts from scratch. */
+    public val refresh: Boolean,
+    /** The event log goes on: sync again from [ProtonContactsResult.eventId]. */
+    public val more: Boolean,
+    public val deleted: List<String>,
+    public val updated: List<ProtonContact>,
+)
+
+@Serializable
+public data class ProtonContactsResult(
+    public val contacts: List<ProtonContact>,
+    public val total: Int? = null,
+    /** Every contact id, on the first page of a listing. */
+    @SerialName("all_ids") public val allIds: List<String>? = null,
+    /** Pass as `cursor` for the next page; null at the end. */
+    @SerialName("next_cursor") public val nextCursor: String? = null,
+    /** Pass as `since` next time; null on later pages, where the first page's stays the one to keep. */
+    @SerialName("event_id") public val eventId: String? = null,
+    /** Only for a sync with `since`. */
+    public val changes: ProtonContactChanges? = null,
+)
+
+@Serializable
+public enum class ProtonCalendarKind {
+    @SerialName("personal") PERSONAL,
+    @SerialName("subscription") SUBSCRIPTION,
+    @SerialName("holidays") HOLIDAYS,
+    @SerialName("other") OTHER,
+}
+
+@Serializable
+public data class ProtonCalendar(
+    public val id: String,
+    public val name: String = "",
+    public val description: String = "",
+    /** `#rrggbb`. */
+    public val color: String = "",
+    public val kind: ProtonCalendarKind = ProtonCalendarKind.OTHER,
+    /** The owner's address. */
+    public val owner: String = "",
+    /** The account's address in this calendar. */
+    public val address: String = "",
+    /** Whether Proton's apps let this account change events; this library does not write them. */
+    @SerialName("can_write") public val canWrite: Boolean = false,
+    @SerialName("is_hidden") public val isHidden: Boolean = false,
+    /** False while the calendar has to be set up or unlocked again in Proton's app. */
+    @SerialName("is_available") public val isAvailable: Boolean = false,
+)
+
+/** One event, one series, or one changed occurrence of a series. */
+@Serializable
+public data class ProtonCalendarEvent(
+    public val id: String,
+    /** The same for a series and its changed occurrences. */
+    public val uid: String,
+    /** For a changed occurrence, the original start it replaces, in epoch milliseconds. */
+    @SerialName("recurrence_ms") public val recurrenceMs: Long? = null,
+    /** One VCALENDAR with one VEVENT; null when not even the times can be read. */
+    public val ical: String? = null,
+    public val signature: ProtonSignature = ProtonSignature.MISSING,
+    /** The addresses whose signatures were checked and fit. */
+    @SerialName("signed_by") public val signedBy: List<String> = emptyList(),
+    @SerialName("unsigned_fields") public val unsignedFields: List<String> = emptyList(),
+    /** Why a part is missing from [ical], or null. */
+    public val code: String? = null,
+    /** The event's own colour; null for the calendar's. */
+    public val color: String? = null,
+    @SerialName("modified_ms") public val modifiedMs: Long = 0,
+)
+
+@Serializable
+public data class ProtonCalendarChanges(
+    /** List the events from scratch. */
+    public val refresh: Boolean,
+    public val more: Boolean,
+    public val deleted: List<String>,
+    public val updated: List<ProtonCalendarEvent>,
+)
+
+@Serializable
+public data class ProtonCalendarEventsResult(
+    public val calendar: String,
+    public val events: List<ProtonCalendarEvent>,
+    @SerialName("next_cursor") public val nextCursor: String? = null,
+    /** Pass as `since` for this calendar next time; null on later pages. */
+    @SerialName("event_id") public val eventId: String? = null,
+    /** Only for [ProtonAccount.calendarChanges]. */
+    public val changes: ProtonCalendarChanges? = null,
 )
 
 @Serializable
@@ -228,7 +304,7 @@ public class ProtonMessage(
     public val attachments: List<ProtonAttachmentInfo>,
 )
 
-/** One id's outcome of a batch operation such as `mark_read` or `contact_delete`: [code] is null when applied. */
+/** One id's outcome of `mark_read`, `move` or `star`: [code] is null when applied. */
 public data class ProtonOutcome(
     public val id: String,
     public val wire: String?,

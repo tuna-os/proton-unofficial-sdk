@@ -14,20 +14,30 @@ All notable changes to this project are listed here. The format follows
   be written into a malformed `Content-ID` header, or cleaned up or dropped
   silently. Use `null` for no `cid`.
 
+- `send`: when the recipient's contact card has a key, a sending setting or an
+  address that cannot be read, or does not name the recipient's address, the
+  send is refused with the new code `contact_unreadable`
+  (`ProtonErrorCode.CONTACT_UNREADABLE`). Such lines were skipped, or gave
+  `send_failed` or `helper_failed`.
+
 ### Added
 
-- `contact_save` and `contact_delete`: create, replace and delete contacts,
-  signed and encrypted as Proton's web client does it, with per-id delete
-  outcomes. New error codes `contact_not_found` and `contact_unreadable`. In
-  the Android library these are `ProtonAccount.saveContact` and
-  `deleteContacts`.
-- `contacts_sync`: the account's contacts in pages of up to 50, as decrypted
-  vCards with checked signatures, property lines as the cards hold them;
-  unsigned data is kept apart and a contact
-  that does not decrypt or verify is named as unreadable. `since` names the
-  contacts changed or deleted since an event id (page 0 returns the first
-  one), and `ids` reads up to 50 of them. In the Android library these are
-  `ProtonAccount.contactsSync`, `contactChanges` and `contacts`.
+- `contacts_sync`: every contact as one decrypted vCard with the result of
+  its signature check, then changes from the event log (#119). Property
+  lines are the cards' own, and `unverified_vcard` has those nobody signed.
+- `contact_save` and `contact_delete`. A save writes the cards the way
+  Proton's clients split them, keeps pinned keys and properties the caller
+  left out because it does not know them, and refuses to sign a stored
+  contact whose signature is missing or wrong. A delete reports an id as
+  deleted only when the server confirms it.
+- `calendars` and `calendar_events`: decrypted iCalendar for a range of
+  dates, then changes. Repeating events come with their exceptions.
+  Read-only.
+- `events` replies have `contacts_changed` and `calendars_changed`, so that
+  one poll covers mail, contacts and the list of calendars.
+- Android: `contactsSync`, `saveContact`, `deleteContacts`, `calendars`,
+  `calendarEvents` and `calendarChanges`. `events` has the two new flags;
+  what `watch` emits is unchanged.
 - Opt-in live test (`-tags live`), `cmd/proton-live-login` and
   `docs/live-testing.md` for verifying against a real account by hand.
 
