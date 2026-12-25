@@ -30,6 +30,10 @@ const (
 	maxLogSteps    = 500
 )
 
+// A listed contact whose id cannot be passed back fails the listing: left
+// out, it would look deleted.
+var errInvalidID = errors.New("the server listed an id that is not valid")
+
 // Proton's web client's EVENT_ERRORS.CONTACTS; the library names only the
 // mail flag.
 const refreshContacts = 2
@@ -117,6 +121,9 @@ func (s *apiSession) contactList(ctx context.Context, from exportCursor, isFirst
 		}
 		result["event_id"] = eventID
 		ids, err := s.contactIDs(ctx)
+		if errors.Is(err, errInvalidID) {
+			return s.fail("invalid_id")
+		}
 		if err != nil {
 			return s.failErr(err)
 		}
@@ -153,7 +160,7 @@ func (s *apiSession) contactList(ctx context.Context, from exportCursor, isFirst
 		total = page.Total
 		for _, contact := range page.Contacts {
 			if !validID(contact.ID) {
-				continue
+				return s.fail("invalid_id")
 			}
 			for _, card := range contact.Cards {
 				if card != nil {
@@ -196,9 +203,10 @@ func (s *apiSession) contactIDs(ctx context.Context) ([]string, error) {
 			return nil, nil
 		}
 		for _, contact := range reply.Contacts {
-			if validID(contact.ID) {
-				ids = append(ids, contact.ID)
+			if !validID(contact.ID) {
+				return nil, errInvalidID
 			}
+			ids = append(ids, contact.ID)
 		}
 		if len(reply.Contacts) < contactIDPage {
 			return ids, nil
