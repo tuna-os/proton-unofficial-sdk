@@ -37,6 +37,16 @@ public enum class ProtonErrorCode(public val wire: String) {
     SEND_FAILED("send_failed"),
     SEND_UNCERTAIN("send_uncertain"),
     FOLDER_READONLY("folder_readonly"),
+    INVALID_CONTACT("invalid_contact"),
+    CONTACT_NOT_FOUND("contact_not_found"),
+    CONTACT_UNVERIFIED("contact_unverified"),
+    CONTACT_TOO_LARGE("contact_too_large"),
+    CONTACT_SAVE_FAILED("contact_save_failed"),
+    EVENT_TOO_LARGE("event_too_large"),
+    CONTENT_INVALID("content_invalid"),
+    CALENDAR_NOT_FOUND("calendar_not_found"),
+    CALENDAR_UNAVAILABLE("calendar_unavailable"),
+    INVALID_RANGE("invalid_range"),
 
     /** Per-id outcome only: an earlier id's outage stopped the batch. */
     NOT_ATTEMPTED("not_attempted"),
@@ -76,13 +86,16 @@ public sealed class ProtonException(public val wire: String) : Exception(wire) {
     /** Network failure, throttling, server error or the 90-second budget. */
     public class Transport internal constructor(wire: String) : ProtonException(wire)
 
-    /** The request itself is malformed: ids, pages, batches, version. */
+    /** The request itself is malformed: ids, pages, batches, date ranges, a contact's vCard, version. */
     public class InvalidRequest internal constructor(wire: String) : ProtonException(wire)
 
     /** The folder does not exist, mail cannot be filed there, or it is a system folder that cannot change. */
     public class Folder internal constructor(wire: String) : ProtonException(wire)
 
-    /** A message or attachment cannot be decrypted, fetched or uploaded. */
+    /**
+     * A message or attachment cannot be decrypted, fetched or uploaded, or
+     * a contact or calendar is missing, locked, not to be trusted or not saved.
+     */
     public class Content internal constructor(wire: String) : ProtonException(wire)
 
     /** A send was refused before anything went out: safe to fix and retry. */
@@ -120,6 +133,9 @@ public sealed class ProtonException(public val wire: String) : Exception(wire) {
                 ProtonErrorCode.INVALID_ID,
                 ProtonErrorCode.INVALID_PAGE,
                 ProtonErrorCode.INVALID_BATCH,
+                ProtonErrorCode.INVALID_RANGE,
+                ProtonErrorCode.INVALID_CONTACT,
+                ProtonErrorCode.CONTACT_TOO_LARGE,
                 -> InvalidRequest(wire)
                 ProtonErrorCode.FOLDER_NOT_FOUND,
                 ProtonErrorCode.INVALID_DESTINATION,
@@ -127,6 +143,13 @@ public sealed class ProtonException(public val wire: String) : Exception(wire) {
                 -> Folder(wire)
                 ProtonErrorCode.DECRYPTION_FAILED,
                 ProtonErrorCode.ATTACHMENT_FAILED,
+                ProtonErrorCode.EVENT_TOO_LARGE,
+                ProtonErrorCode.CONTENT_INVALID,
+                ProtonErrorCode.CONTACT_NOT_FOUND,
+                ProtonErrorCode.CONTACT_UNVERIFIED,
+                ProtonErrorCode.CONTACT_SAVE_FAILED,
+                ProtonErrorCode.CALENDAR_NOT_FOUND,
+                ProtonErrorCode.CALENDAR_UNAVAILABLE,
                 -> Content(wire)
                 ProtonErrorCode.INVALID_RECIPIENT,
                 ProtonErrorCode.SENDER_UNKNOWN,

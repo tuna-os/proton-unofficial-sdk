@@ -4,386 +4,521 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
 	"net/url"
-	"path"
+	"strconv"
 	"strings"
+	"time"
 
 	proton "github.com/ProtonMail/go-proton-api"
 	"github.com/ProtonMail/gopenpgp/v2/crypto"
-	"github.com/go-resty/resty/v2"
 )
 
-// Every contact on a page is one request of its own (the listing carries no
-// cards), so a page is kept small enough for the operation budget.
-const maxContactPage = 50
+const (
+	contactsPath = "/contacts/v4/contacts"
+	// The API's caps: ids per listing page, whole contacts per export page.
+	contactIDPage     = 1000
+	contactExportPage = 50
+	// One reply carries at most this many export pages, and stops early once
+	// it holds this much card data.
+	maxExportRounds = 4
+	maxReplyBytes   = 8 * 1024 * 1024
+	// What one reply reads again after a change: contacts or events. More
+	// than twice that in one step of the log means listing anew is cheaper.
+	maxChangedItems = 100
+	// Reading a log stops this close to the deadline and reports more.
+	changesReserve = 25 * time.Second
+	maxLogSteps    = 500
+)
 
-const maxContactPageNumber = 1_000_000
+// Proton's web client's EVENT_ERRORS.CONTACTS; the library names only the
+// mail flag.
+const refreshContacts = 2
 
 type contactsSyncParams struct {
 	envelopeFields
 	sessionRequest
-	Limit *int     `json:"limit"`
-	Page  *int     `json:"page"`
-	Since *string  `json:"since"`
-	IDs   []string `json:"ids"`
+	Cursor *string `json:"cursor"`
+	Since  *string `json:"since"`
 }
 
-// contactsSyncOp has three modes, told apart by the one field each takes:
-// limit (with page) lists the address book, since names what changed, ids
-// reads those contacts.
+type contactSaveParams struct {
+	envelopeFields
+	sessionRequest
+	ID    *string `json:"id"`
+	VCard *string `json:"vcard"`
+}
+
+type contactDeleteParams struct {
+	envelopeFields
+	sessionRequest
+	IDs []string `json:"ids"`
+}
+
 func contactsSyncOp(ctx context.Context, raw []byte) envelope {
 	var params contactsSyncParams
-	if !decodeStrict(raw, &params) {
-		return failure("invalid_request")
-	}
-	modes := 0
-	for _, given := range []bool{params.Limit != nil, params.Since != nil, params.IDs != nil} {
-		if given {
-			modes++
-		}
-	}
-	if modes != 1 || (params.Page != nil && params.Limit == nil) {
+	if !decodeStrict(raw, &params) || params.Cursor != nil && params.Since != nil {
 		return failure("invalid_request")
 	}
 	if !params.Session.usable() {
 		return failure("session_invalid")
 	}
-	var run func(*apiSession) envelope
-	switch {
-	case params.Since != nil:
-		if !validID(*params.Since) {
-			return failure("invalid_id")
-		}
-		run = func(s *apiSession) envelope { return s.contactChanges(ctx, *params.Since) }
-	case params.IDs != nil:
-		if len(params.IDs) == 0 || len(params.IDs) > maxContactPage {
-			return failure("invalid_request")
-		}
-		for _, id := range params.IDs {
-			if !validID(id) {
-				return failure("invalid_id")
-			}
-		}
-		run = func(s *apiSession) envelope { return s.contactsByID(ctx, params.IDs) }
-	default:
-		page := 0
-		if params.Page != nil {
-			page = *params.Page
-		}
-		limit := *params.Limit
-		if limit <= 0 || limit > maxContactPage || page < 0 || page > maxContactPageNumber {
+	if params.Since != nil && !validID(*params.Since) {
+		return failure("invalid_id")
+	}
+	var from exportCursor
+	if params.Cursor != nil {
+		var ok bool
+		if from, ok = parseExportCursor(*params.Cursor); !ok {
 			return failure("invalid_page")
 		}
-		run = func(s *apiSession) envelope { return s.contactsSync(ctx, limit, page) }
 	}
 	session := resume(*params.Session)
 	defer session.close()
-	return run(session)
+	if params.Since != nil {
+		return session.contactChanges(ctx, *params.Since)
+	}
+	return session.contactList(ctx, from, params.Cursor == nil)
 }
 
-// contactsSync returns one page of the address book. Page 0 also names the
-// event id to ask for changes from, taken before the listing so that what
-// changes during the walk is not lost.
-func (s *apiSession) contactsSync(ctx context.Context, limit, page int) envelope {
-	eventID := ""
-	if page == 0 {
-		var err error
-		if eventID, err = s.client.GetLatestEventID(ctx); err != nil {
-			return s.failErr(err)
-		}
+// exportCursor is where a listing goes on: the next export page, and how
+// many contacts there were when the previous one was read.
+type exportCursor struct{ page, total int }
+
+func (c exportCursor) String() string {
+	return strconv.Itoa(c.page) + "-" + strconv.Itoa(c.total)
+}
+
+func parseExportCursor(text string) (exportCursor, bool) {
+	page, total, ok := strings.Cut(text, "-")
+	if !ok {
+		return exportCursor{}, false
 	}
-	total, err := s.client.CountContacts(ctx)
-	if err != nil {
-		return s.failErr(err)
-	}
-	reader := contactReader{session: s, contacts: []map[string]any{}, unreadable: []string{}}
-	var listed []proton.Contact
-	// A page past the end is not asked for.
-	if int64(page)*int64(limit) < int64(total) {
-		if listed, err = s.client.GetContacts(ctx, page, limit); err != nil {
-			return s.failErr(err)
-		}
-	}
-	for _, entry := range listed {
-		if !validID(entry.ID) {
-			continue
-		}
-		contact, err := s.client.GetContact(ctx, entry.ID)
+	var cursor exportCursor
+	var errPage, errTotal error
+	cursor.page, errPage = strconv.Atoi(page)
+	cursor.total, errTotal = strconv.Atoi(total)
+	ok = errPage == nil && errTotal == nil && cursor.page > 0 && cursor.page <= 1_000_000 &&
+		cursor.total >= 0 && cursor.total <= 100_000_000 && cursor.String() == text
+	return cursor, ok
+}
+
+// contactList is one part of every contact. The API exports them in
+// numbered pages, so a contact deleted while a caller pages moves the later
+// ones up and one could fall between two pages: when the total shrank, the
+// listing steps back as many pages as that takes, and the caller sees some
+// contacts twice rather than one not at all.
+func (s *apiSession) contactList(ctx context.Context, from exportCursor, isFirst bool) envelope {
+	result := map[string]any{"changes": nil, "event_id": nil, "all_ids": nil}
+	if isFirst {
+		// Taken before anything is listed, as sync does.
+		eventID, err := s.client.GetLatestEventID(ctx)
 		if err != nil {
 			return s.failErr(err)
 		}
-		if code := reader.add(ctx, entry.ID, contact.Cards); code != "" {
-			return s.fail(code)
+		result["event_id"] = eventID
+		ids, err := s.contactIDs(ctx)
+		if err != nil {
+			return s.failErr(err)
+		}
+		if ids != nil {
+			result["all_ids"] = ids
 		}
 	}
-	result := map[string]any{"contacts": reader.contacts, "unreadable": reader.unreadable, "total": total, "next_page": nil}
-	if page == 0 {
-		result["event_id"] = eventID
+	keys, code := s.keyrings(ctx)
+	if code != "" {
+		return s.fail(code)
 	}
-	if int64(page+1)*int64(limit) < int64(total) {
-		result["next_page"] = page + 1
+	rows := []map[string]any{}
+	at, total, size := from.page, 0, 0
+	isDone := false
+	for round := 0; round < maxExportRounds && size < maxReplyBytes; round++ {
+		var page struct {
+			Contacts []proton.Contact
+			Total    int
+		}
+		err := s.get(ctx, contactsPath+"/export", url.Values{
+			"Page": {strconv.Itoa(at)}, "PageSize": {strconv.Itoa(contactExportPage)},
+		}, &page)
+		if err != nil {
+			return s.failErr(err)
+		}
+		if gone := from.total - page.Total; round == 0 && gone > 0 && at > 0 {
+			from.total = page.Total
+			if back := (gone + contactExportPage - 1) / contactExportPage; back > 0 {
+				at = max(0, at-back)
+				round--
+				continue
+			}
+		}
+		total = page.Total
+		for _, contact := range page.Contacts {
+			if !validID(contact.ID) {
+				continue
+			}
+			for _, card := range contact.Cards {
+				if card != nil {
+					size += len(card.Data)
+				}
+			}
+			rows = append(rows, contactRow(contact, keys.userKR))
+		}
+		at++
+		if len(page.Contacts) < contactExportPage || at*contactExportPage >= total && total > 0 {
+			isDone = true
+			break
+		}
+	}
+	result["contacts"] = rows
+	result["total"] = total
+	result["next_cursor"] = nil
+	if !isDone {
+		result["next_cursor"] = exportCursor{page: at, total: total}.String()
 	}
 	return s.ok(result)
 }
 
-// contactsByID reads the named contacts. One the server says it does not
-// have is named in deleted; any other failure fails the call, so that it
-// cannot pass for a deletion.
-func (s *apiSession) contactsByID(ctx context.Context, ids []string) envelope {
-	reader := contactReader{session: s, contacts: []map[string]any{}, unreadable: []string{}}
-	deleted := []string{}
-	seen := map[string]bool{}
-	for _, id := range ids {
-		if seen[id] {
-			continue
+// contactIDs lists the id of every contact, or nil when there are too many
+// for that to be cheap.
+func (s *apiSession) contactIDs(ctx context.Context) ([]string, error) {
+	ids := []string{}
+	for page := range maxSnapshot / contactIDPage {
+		var reply struct {
+			Contacts []struct{ ID string }
+			Total    int
 		}
-		seen[id] = true
-		contact, err := s.client.GetContact(ctx, id)
-		switch {
-		case err != nil && !s.wasDeauthed() && contactNotFound(err):
-			deleted = append(deleted, id)
-		case err != nil:
-			return s.failErr(err)
-		default:
-			if code := reader.add(ctx, id, contact.Cards); code != "" {
-				return s.fail(code)
+		err := s.get(ctx, contactsPath, url.Values{
+			"Page": {strconv.Itoa(page)}, "PageSize": {strconv.Itoa(contactIDPage)},
+		}, &reply)
+		if err != nil {
+			return nil, err
+		}
+		if reply.Total > maxSnapshot {
+			return nil, nil
+		}
+		for _, contact := range reply.Contacts {
+			if validID(contact.ID) {
+				ids = append(ids, contact.ID)
 			}
 		}
-	}
-	return s.ok(map[string]any{"contacts": reader.contacts, "unreadable": reader.unreadable, "deleted": deleted})
-}
-
-// Proton's API code for an object that does not exist.
-const codeNotExists proton.Code = 2501
-
-func contactNotFound(err error) bool {
-	var apiErr *proton.APIError
-	return errors.As(err, &apiErr) && (apiErr.Status == http.StatusNotFound ||
-		(apiErr.Status == http.StatusUnprocessableEntity && apiErr.Code == codeNotExists))
-}
-
-// contactReader collects contact rows, unlocking the keys for the first one.
-type contactReader struct {
-	session    *apiSession
-	userKR     *crypto.KeyRing
-	contacts   []map[string]any
-	unreadable []string
-}
-
-// add decrypts and verifies one contact's cards with the user keys. A contact
-// with a card that does neither is named in unreadable and none of its data
-// is returned. It returns the code to fail with, if the keys do not open.
-func (r *contactReader) add(ctx context.Context, id string, cards proton.Cards) string {
-	if r.userKR == nil {
-		keys, code := r.session.keyrings(ctx)
-		if code != "" {
-			return code
+		if len(reply.Contacts) < contactIDPage {
+			return ids, nil
 		}
-		r.userKR = keys.userKR
 	}
-	row, ok := contactRowOf(r.userKR, cards)
-	if !ok {
-		r.unreadable = append(r.unreadable, id)
-		return ""
-	}
-	row["id"] = id
-	r.contacts = append(r.contacts, row)
-	return ""
+	return ids, nil
 }
 
-// contactChanges names the contacts created, changed or deleted since an
-// event id. It returns ids only: one call must not fetch an unbounded number
-// of contacts.
-//
-// go-proton-api's Event has no contacts field, so a response hook reads it
-// from the bodies of the events the client fetches.
+// contactChanges replays the event log from since: which contacts were
+// deleted, and which were created or changed, read again as they are now.
 func (s *apiSession) contactChanges(ctx context.Context, since string) envelope {
-	// The log folds any kind of item; contact events have the same shape.
-	var log messageLog
-	s.client.AddPostRequestHook(func(_ *resty.Client, r *resty.Response) error {
-		items, err := contactEvents(r)
-		for _, item := range items {
-			log.add(proton.MessageEvent{EventItem: item})
-		}
-		return err
-	})
-	refreshAsked := false
-	eventID, refresh, more, err := s.walkEvents(ctx, since, func(event proton.Event) {
-		refreshAsked = refreshAsked || event.Refresh != 0
+	reply := func(eventID string, changes map[string]any) envelope {
+		return s.ok(map[string]any{
+			"contacts": []map[string]any{}, "total": nil, "next_cursor": nil, "all_ids": nil,
+			"event_id": eventID, "changes": changes,
+		})
+	}
+	walked, err := s.walkChanges(ctx, since, s.contactLogStep, func(ctx context.Context) (string, error) {
+		return s.client.GetLatestEventID(ctx)
 	})
 	if err != nil {
 		return s.failErr(err)
 	}
-	var deleted, updated []string
-	if refresh || refreshAsked {
-		refresh, more = true, false
-	} else {
-		deleted, updated = log.split()
+	if walked.refresh {
+		return reply(walked.eventID, refreshChanges())
 	}
-	return s.ok(map[string]any{
-		"event_id": eventID, "refresh": refresh, "more": more,
-		"updated": orEmpty(updated), "deleted": orEmpty(deleted),
+	deleted, changed := walked.log.split()
+	updated := []map[string]any{}
+	if len(changed) > 0 {
+		keys, code := s.keyrings(ctx)
+		if code != "" {
+			return s.fail(code)
+		}
+		for _, id := range changed {
+			contact, err := s.client.GetContact(ctx, id)
+			if err != nil {
+				if s.wasDeauthed() || !notFound(err) {
+					return s.failErr(err)
+				}
+				// Changed, then gone before it could be read.
+				deleted = append(deleted, id)
+				continue
+			}
+			contact.ID = id
+			updated = append(updated, contactRow(contact, keys.userKR))
+		}
+	}
+	return reply(walked.eventID, map[string]any{
+		"refresh": false, "more": walked.more, "deleted": orEmpty(deleted), "updated": updated,
 	})
 }
 
-var errContactEvents = errors.New("unreadable contact events")
+// logItem is one entry of a change log; the logs of contacts and of a
+// calendar's events agree on this much.
+type logItem struct {
+	ID     string
+	Action proton.EventAction
+}
 
-// contactEvents returns the contact changes of a successful response to
-// GET /core/v4/events/{id}, and nothing for any other response.
-func contactEvents(r *resty.Response) ([]proton.EventItem, error) {
-	if r.Request.Method != http.MethodGet || !r.IsSuccess() {
-		return nil, nil
+// UnmarshalJSON refuses an item without an action, which would read as a
+// deletion.
+func (i *logItem) UnmarshalJSON(data []byte) error {
+	var item struct {
+		ID     string
+		Action *proton.EventAction
 	}
-	target, err := url.Parse(r.Request.URL)
+	if err := json.Unmarshal(data, &item); err != nil {
+		return err
+	}
+	if item.Action == nil {
+		return errUnexpectedReply
+	}
+	i.ID, i.Action = item.ID, *item.Action
+	return nil
+}
+
+// logStep is one step of a change log.
+type logStep struct {
+	eventID string
+	items   []logItem
+	refresh bool
+	more    bool
+}
+
+// coreEvent is the part of an event the library does not decode.
+type coreEvent struct {
+	EventID         string
+	Refresh         int
+	More            int
+	Contacts        []logItem
+	Calendars       []logItem
+	CalendarMembers []logItem
+}
+
+func (e coreEvent) contactsChanged() bool {
+	return len(e.Contacts) > 0 || e.Refresh&refreshContacts != 0
+}
+
+func (e coreEvent) calendarsChanged() bool {
+	return len(e.Calendars) > 0 || len(e.CalendarMembers) > 0 || e.Refresh == int(proton.RefreshAll)
+}
+
+func (s *apiSession) contactLogStep(ctx context.Context, since string) (logStep, error) {
+	var event coreEvent
+	if err := s.get(ctx, "/core/v4/events/"+since, nil, &event); err != nil {
+		return logStep{}, err
+	}
+	return logStep{
+		eventID: event.EventID,
+		items:   event.Contacts,
+		refresh: event.Refresh&refreshContacts != 0,
+		more:    event.More != 0,
+	}, nil
+}
+
+type walkedLog struct {
+	eventID       string
+	log           messageLog
+	refresh, more bool
+}
+
+// walkChanges reads a change log from since until its end, until enough
+// changed for one reply, or until time runs short; more then says that the
+// log goes on. refresh means the log cannot tell what changed: the id is
+// unknown to the server, the server asks for it, or one step changed more
+// than is worth reading item by item.
+func (s *apiSession) walkChanges(
+	ctx context.Context, since string,
+	step func(ctx context.Context, since string) (logStep, error),
+	latest func(ctx context.Context) (string, error),
+) (walkedLog, error) {
+	walked := walkedLog{eventID: since}
+	for range maxLogSteps {
+		next, err := step(ctx, walked.eventID)
+		if err != nil {
+			if !staleEvent(err) || s.wasDeauthed() {
+				return walkedLog{}, err
+			}
+			next.refresh = true
+		} else if !validID(next.eventID) {
+			return walkedLog{}, errUnexpectedReply
+		}
+		walked.eventID = next.eventID
+		for _, item := range next.items {
+			walked.log.add(proton.MessageEvent{EventItem: proton.EventItem{ID: item.ID, Action: item.Action}})
+		}
+		if next.refresh || len(walked.log.order) > 2*maxChangedItems {
+			eventID, err := latest(ctx)
+			if err != nil {
+				return walkedLog{}, err
+			}
+			return walkedLog{eventID: eventID, refresh: true}, nil
+		}
+		walked.more = next.more
+		if !next.more || len(walked.log.order) >= maxChangedItems || isShortOfTime(ctx, changesReserve) {
+			break
+		}
+	}
+	return walked, nil
+}
+
+func isShortOfTime(ctx context.Context, reserve time.Duration) bool {
+	deadline, ok := ctx.Deadline()
+	return ok && time.Until(deadline) < reserve
+}
+
+func contactRow(contact proton.Contact, userKR *crypto.KeyRing) map[string]any {
+	opened := openCards(contact.Cards, userKR)
+	return openContactRow(contact.ID, contact.Name, contact.UID, contact.ModifyTime, opened)
+}
+
+func openContactRow(id, name, uid string, modified int64, opened openContact) map[string]any {
+	if own := opened.first("UID"); own != "" {
+		uid = own
+	}
+	var code any
+	if opened.code != "" {
+		code = opened.code
+	}
+	return map[string]any{
+		"id": id, "uid": uid, "server_name": name, "vcard": opened.vcard(),
+		"unverified_vcard": opened.unverifiedVCard(),
+		"signature":        opened.signature, "unsigned_fields": opened.unsigned,
+		"code": code, "modified_ms": modified * 1000,
+	}
+}
+
+func contactSaveOp(ctx context.Context, raw []byte) envelope {
+	var params contactSaveParams
+	if !decodeStrict(raw, &params) || params.VCard == nil {
+		return failure("invalid_request")
+	}
+	if !params.Session.usable() {
+		return failure("session_invalid")
+	}
+	if params.ID != nil && !validID(*params.ID) {
+		return failure("invalid_id")
+	}
+	if len(*params.VCard) > maxContactBytes {
+		return failure("contact_too_large")
+	}
+	sent, version, err := parseVCard(*params.VCard)
 	if err != nil {
-		return nil, errContactEvents
+		return failure("invalid_contact")
 	}
-	dir, last := path.Split(target.Path)
-	if !strings.HasSuffix(dir, "/core/v4/events/") || last == "latest" {
-		return nil, nil
-	}
-	var body struct {
-		Contacts []struct {
-			ID     string
-			Action *proton.EventAction
-		}
-	}
-	if err := json.Unmarshal(r.Body(), &body); err != nil {
-		return nil, errContactEvents
-	}
-	items := make([]proton.EventItem, 0, len(body.Contacts))
-	for _, contact := range body.Contacts {
-		// A missing action would read as a deletion.
-		if contact.Action == nil {
-			return nil, errContactEvents
-		}
-		items = append(items, proton.EventItem{ID: contact.ID, Action: *contact.Action})
-	}
-	return items, nil
+	session := resume(*params.Session)
+	defer session.close()
+	return session.saveContact(ctx, params.ID, sent, version)
 }
 
-// contactRowOf merges a contact's signed cards into vcard and the others
-// into unverified_vcard, so that what nobody signed cannot pass for what the
-// account did. It reports false when any card fails to open or verify, a
-// panic included: one broken contact must not fail the page.
-func contactRowOf(userKR *crypto.KeyRing, cards proton.Cards) (row map[string]any, ok bool) {
-	defer func() {
-		if recover() != nil {
-			row, ok = nil, false
+func (s *apiSession) saveContact(ctx context.Context, id *string, sent []contentLine, version string) envelope {
+	// Refused before any request where no stored contact is needed for it.
+	if id == nil {
+		if _, err := mergeVCard(sent, nil); err != nil {
+			return s.fail("invalid_contact")
 		}
-	}()
-	// A list stays nil, and its vCard null, until a card belongs to it.
-	var signed, unsigned []string
-	for _, card := range cards {
-		text, err := openCard(userKR, card)
+	}
+	keys, code := s.keyrings(ctx)
+	if code != "" {
+		return s.fail(code)
+	}
+	var stored []contentLine
+	if id != nil {
+		contact, err := s.client.GetContact(ctx, *id)
 		if err != nil {
-			return nil, false
+			if !s.wasDeauthed() && notFound(err) {
+				return s.fail("contact_not_found")
+			}
+			return s.failErr(err)
 		}
-		properties, ok := cardProperties(text)
-		if !ok {
-			return nil, false
+		opened := openCards(contact.Cards, keys.userKR)
+		// Saving signs the whole contact. What cannot be read would be lost,
+		// and what the account did not sign must not become signed.
+		if opened.code != "" {
+			return s.fail(opened.code)
 		}
-		list := &unsigned
-		if card.Type&proton.CardTypeSigned != 0 {
-			list = &signed
+		if opened.signature != signatureVerified {
+			return s.fail("contact_unverified")
 		}
-		if *list == nil {
-			*list = []string{"BEGIN:VCARD", "VERSION:4.0"}
-		}
-		*list = append(*list, properties...)
+		stored = opened.lines
 	}
-	return map[string]any{"vcard": closeVCard(signed), "unverified_vcard": closeVCard(unsigned)}, true
-}
-
-func closeVCard(lines []string) any {
-	if lines == nil {
-		return nil
-	}
-	return strings.Join(append(lines, "END:VCARD"), "\r\n") + "\r\n"
-}
-
-// openCard returns a card's text, decrypted and with its signature checked as
-// its type says. go-proton-api does the same, but returns only what its vCard
-// parser keeps, and that parser drops quotes, escapes and whole lines.
-func openCard(userKR *crypto.KeyRing, card *proton.Card) (string, error) {
-	text := card.Data
-	if card.Type&proton.CardTypeEncrypted != 0 {
-		message, err := crypto.NewPGPMessageFromArmored(text)
-		if err != nil {
-			return "", err
-		}
-		plain, err := userKR.Decrypt(message, nil, crypto.GetUnixTime())
-		if err != nil {
-			return "", err
-		}
-		text = plain.GetString()
-	}
-	if card.Type&proton.CardTypeSigned == 0 {
-		return text, nil
-	}
-	signature, err := crypto.NewPGPSignatureFromArmored(card.Signature)
+	lines, err := mergeVCard(sent, stored)
 	if err != nil {
-		return "", err
+		return s.fail("invalid_contact")
 	}
-	verify := func(signed string) error {
-		return userKR.VerifyDetached(crypto.NewPlainMessageFromString(signed), signature, crypto.GetUnixTime())
+	if len(formatVCard(version, lines)) > maxContactBytes {
+		return s.fail("contact_too_large")
 	}
-	err = verify(text)
-	// Proton's web client signs a card that is only signed without the
-	// spaces and tabs that end its lines, but stores it with them.
-	if err != nil && card.Type&proton.CardTypeEncrypted == 0 {
-		err = verify(trimLineEnds(text))
+	cards, err := sealCards(lines, version, keys.userKR)
+	if err != nil {
+		return s.fail("contact_save_failed")
 	}
-	return text, err
+	var saved proton.Contact
+	if id != nil {
+		if saved, err = s.client.UpdateContact(ctx, *id, proton.UpdateContactReq{Cards: cards}); err != nil {
+			return s.saveFailure(err)
+		}
+		saved.ID = *id
+	} else {
+		replies, err := s.client.CreateContacts(ctx, proton.CreateContactsReq{
+			Contacts: []proton.ContactCards{{Cards: cards}},
+		})
+		if err != nil {
+			return s.saveFailure(err)
+		}
+		if len(replies) != 1 || replies[0].Response.Code != proton.SuccessCode || !validID(replies[0].Response.Contact.ID) {
+			return s.fail("contact_save_failed")
+		}
+		saved = replies[0].Response.Contact
+	}
+	return s.ok(map[string]any{"contact": contactRow(proton.Contact{
+		ContactMetadata: saved.ContactMetadata, ContactCards: proton.ContactCards{Cards: cards},
+	}, keys.userKR)})
 }
 
-func trimLineEnds(text string) string {
-	lines := strings.Split(text, "\n")
-	for i, line := range lines {
-		lines[i] = strings.TrimRight(line, " \t\r")
+func (s *apiSession) saveFailure(err error) envelope {
+	code := s.classify(err)
+	if code == "request_failed" {
+		code = "contact_save_failed"
 	}
-	return strings.Join(lines, "\n")
+	return s.fail(code)
 }
 
-// cardProperties returns the lines of a card's properties as they stand,
-// folds included, without BEGIN, VERSION and END.
-func cardProperties(text string) ([]string, bool) {
-	// Unfold, keeping each property's own lines.
-	var properties [][]string
-	for _, line := range strings.Split(text, "\n") {
-		line = strings.TrimRight(line, "\r")
-		switch {
-		case line == "":
-		case (line[0] == ' ' || line[0] == '\t') && len(properties) > 0:
-			last := len(properties) - 1
-			properties[last] = append(properties[last], line)
-		default:
-			properties = append(properties, []string{line})
-		}
+func contactDeleteOp(ctx context.Context, raw []byte) envelope {
+	var params contactDeleteParams
+	if !decodeStrict(raw, &params) {
+		return failure("invalid_request")
 	}
-	if len(properties) < 2 || !isLine(properties[0], "BEGIN:VCARD") || !isLine(properties[len(properties)-1], "END:VCARD") {
-		return nil, false
+	if !params.Session.usable() {
+		return failure("session_invalid")
 	}
-	lines := []string{}
-	for _, property := range properties[1 : len(properties)-1] {
-		name := property[0]
-		if end := strings.IndexAny(name, ";:"); end >= 0 {
-			name = name[:end]
-		}
-		switch {
-		case strings.EqualFold(name, "BEGIN"), strings.EqualFold(name, "END"):
-			return nil, false
-		case strings.EqualFold(name, "VERSION"):
-		default:
-			lines = append(lines, property...)
-		}
+	if code := checkBatch(params.IDs); code != "" {
+		return failure(code)
 	}
-	return lines, true
+	session := resume(*params.Session)
+	defer session.close()
+	return session.batch(ctx, params.IDs, session.deleteContacts)
 }
 
-// isLine reports whether a property is the one line want, give or take case
-// and trailing spaces.
-func isLine(property []string, want string) bool {
-	return len(property) == 1 && strings.EqualFold(strings.TrimRight(property[0], " \t"), want)
+var errRefusedItem = errors.New("the server refused an item of a batch")
+
+// deleteContacts deletes ids. The API answers for each id inside a
+// successful reply, which the library does not look at.
+func (s *apiSession) deleteContacts(ctx context.Context, ids ...string) error {
+	ctx, seen := watchResponses(ctx)
+	if err := s.client.DeleteContacts(ctx, proton.DeleteContactsReq{IDs: ids}); err != nil {
+		return err
+	}
+	var reply struct {
+		Responses []struct {
+			Response struct{ Code proton.Code }
+		}
+	}
+	if json.Unmarshal(seen.last(), &reply) != nil {
+		return errUnexpectedReply
+	}
+	for _, item := range reply.Responses {
+		if item.Response.Code != proton.SuccessCode {
+			return errRefusedItem
+		}
+	}
+	return nil
 }

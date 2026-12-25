@@ -87,6 +87,7 @@ func attach(manager *proton.Manager, client *proton.Client, payload sessionPaylo
 		client:  client,
 		payload: payload,
 	}
+	addHooks(session.client)
 	session.client.AddAuthHandler(func(auth proton.Auth) {
 		session.mu.Lock()
 		defer session.mu.Unlock()
