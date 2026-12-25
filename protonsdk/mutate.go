@@ -2,6 +2,7 @@ package protonsdk
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"time"
 
@@ -319,7 +320,9 @@ func (s *apiSession) batch(ctx context.Context, ids []string, apply func(ctx con
 	if err == nil {
 		return s.ok(map[string]any{"outcomes": rows})
 	}
-	if code := s.classify(err); code != "request_failed" {
+	// A reply that cannot be read says nothing about any id: asking again one
+	// by one would not tell what the first request did.
+	if code := s.classify(err); code != "request_failed" || errors.Is(err, errUnexpectedReply) {
 		return s.fail(code)
 	}
 	for i, id := range ids {

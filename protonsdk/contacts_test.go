@@ -697,6 +697,52 @@ func TestContactDeleteReportsEachID(t *testing.T) {
 	}
 }
 
+// Only the server's answer for an id says that it is gone: a reply without one
+// fails the call.
+func TestContactDeleteNeedsAnAnswerForEveryID(t *testing.T) {
+	f := newFixture(t)
+	f.user("alice")
+	session := loginAs(t, "alice")
+	done := map[string]any{"Code": 1000}
+	var answer any
+	f.setIntercept(func(w http.ResponseWriter, r *http.Request, _ func(http.ResponseWriter)) bool {
+		if r.URL.Path != "/contacts/v4/delete" {
+			return false
+		}
+		writeJSON(w, 200, map[string]any{"Code": 1001, "Responses": answer})
+		return true
+	})
+	for name, responses := range map[string]any{
+		"none":         nil,
+		"empty":        []any{},
+		"one left out": []any{map[string]any{"ID": "a", "Response": done}},
+		"another id":   []any{map[string]any{"ID": "a", "Response": done}, map[string]any{"ID": "x", "Response": done}},
+		"no code":      []any{map[string]any{"ID": "a", "Response": done}, map[string]any{"ID": "b"}},
+		"not a list":   "server text",
+	} {
+		answer = responses
+		reply := call(t, map[string]any{"op": "contact_delete", "session": session, "ids": []string{"a", "b"}})
+		if reply["error"] == nil || errorCode(t, reply) != "request_failed" || reply["error"].(map[string]any)["session"] == nil {
+			t.Errorf("%s = %v, want request_failed with the session", name, reply)
+		}
+	}
+}
+
+// A fold may fall anywhere in a line, in a property's name too.
+func TestContactSaveReadsFoldedPropertyNames(t *testing.T) {
+	f := newFixture(t)
+	f.user("alice")
+	session := loginAs(t, "alice")
+	own := f.account("alice").userKR
+	book := newAddressBook(f)
+	book.add("folded", signedCard(t, own, card("UID;X-A=b\r\n :old", "FN:A")))
+	saved := result(t, saveContact(t, session, "folded", card("FN:B", "VERSION\r\n X:1")))["contact"].(map[string]any)
+	vcard := saved["vcard"].(string)
+	if saved["uid"] != "old" || strings.Count(vcard, "UID") != 1 || !strings.Contains(vcard, "VERSION\r\n X:1\r\n") {
+		t.Fatalf("saved = %v", saved)
+	}
+}
+
 // A token rotated while contacts are read must come back, on success and on
 // failure alike.
 func TestContactOperationsReturnTheRotatedSession(t *testing.T) {

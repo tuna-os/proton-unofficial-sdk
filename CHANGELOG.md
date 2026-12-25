@@ -28,7 +28,8 @@ All notable changes to this project are listed here. The format follows
 - `contact_save` and `contact_delete`. A save writes the cards the way
   Proton's clients split them, keeps pinned keys and properties the caller
   left out because it does not know them, and refuses to sign a stored
-  contact whose signature is missing or wrong.
+  contact whose signature is missing or wrong. A delete reports an id as
+  deleted only when the server confirms it.
 - `calendars` and `calendar_events`: decrypted iCalendar for a range of
   dates, then changes. Repeating events come with their exceptions.
   Read-only.

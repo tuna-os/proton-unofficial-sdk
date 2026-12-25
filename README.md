@@ -815,7 +815,9 @@ clients that change a contact at once the later one wins.
 ### `contact_delete`
 
 Request: `session`, `ids` (≤ 50). Deletes contacts for good. Result:
-`outcomes` as in `mark_read`.
+`outcomes` as in `mark_read`. An id is reported deleted only when the server
+confirms it; if its reply cannot be read or leaves an id out, the call fails
+with `request_failed`, and some contacts may be gone: ask `contacts_sync`.
 
 ### `calendars`
 
