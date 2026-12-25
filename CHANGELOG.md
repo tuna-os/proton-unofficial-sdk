@@ -16,6 +16,11 @@ All notable changes to this project are listed here. The format follows
 
 ### Added
 
+- `contact_save` and `contact_delete`: create, replace and delete contacts,
+  signed and encrypted as Proton's web client does it, with per-id delete
+  outcomes. New error codes `contact_not_found` and `contact_unreadable`. In
+  the Android library these are `ProtonAccount.saveContact` and
+  `deleteContacts`.
 - `contacts_sync`: the account's contacts in pages of up to 50, as decrypted
   vCards with checked signatures, property lines as the cards hold them;
   unsigned data is kept apart and a contact

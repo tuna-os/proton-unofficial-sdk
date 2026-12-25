@@ -36,6 +36,8 @@ public enum class ProtonErrorCode(public val wire: String) {
     SEND_FAILED("send_failed"),
     SEND_UNCERTAIN("send_uncertain"),
     FOLDER_READONLY("folder_readonly"),
+    CONTACT_NOT_FOUND("contact_not_found"),
+    CONTACT_UNREADABLE("contact_unreadable"),
 
     /** Per-id outcome only: an earlier id's outage stopped the batch. */
     NOT_ATTEMPTED("not_attempted"),
@@ -81,7 +83,7 @@ public sealed class ProtonException(public val wire: String) : Exception(wire) {
     /** The folder does not exist, mail cannot be filed there, or it is a system folder that cannot change. */
     public class Folder internal constructor(wire: String) : ProtonException(wire)
 
-    /** A message or attachment cannot be decrypted, fetched or uploaded. */
+    /** A message, attachment or contact is missing, or cannot be decrypted, fetched or uploaded. */
     public class Content internal constructor(wire: String) : ProtonException(wire)
 
     /** A send was refused before anything went out: safe to fix and retry. */
@@ -126,6 +128,8 @@ public sealed class ProtonException(public val wire: String) : Exception(wire) {
                 -> Folder(wire)
                 ProtonErrorCode.DECRYPTION_FAILED,
                 ProtonErrorCode.ATTACHMENT_FAILED,
+                ProtonErrorCode.CONTACT_NOT_FOUND,
+                ProtonErrorCode.CONTACT_UNREADABLE,
                 -> Content(wire)
                 ProtonErrorCode.INVALID_RECIPIENT,
                 ProtonErrorCode.SENDER_UNKNOWN,

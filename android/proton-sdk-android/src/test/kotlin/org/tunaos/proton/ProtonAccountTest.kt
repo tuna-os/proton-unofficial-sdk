@@ -142,6 +142,28 @@ class ProtonAccountTest {
     }
 
     @Test
+    fun contactSaveAndDeleteDecode() = runTest {
+        val transport = FakeTransport(
+            """{"version":1,"result":{"id":"c1","contact":{"id":"c1","vcard":"BEGIN:VCARD","unverified_vcard":null},"session":${session("2")}}}""",
+            """{"version":1,"result":{"outcomes":[{"id":"c1","code":null},{"id":"c2","code":"request_failed"}],"session":${session("3")}}}""",
+            """{"version":1,"error":{"code":"contact_unreadable","session":${session("4")}}}""",
+        )
+        val account = ProtonClient(transport, StandardTestDispatcher(testScheduler)).account(ProtonSession(session("1")), RecordingStore())
+
+        val saved = account.saveContact("BEGIN:VCARD")
+        val outcomes = account.deleteContacts(listOf("c1", "c2"))
+        val error = assertFailsWith<ProtonException.Content> { account.saveContact("BEGIN:VCARD", id = "c3") }
+
+        assertEquals(ProtonContactSaved("c1", ProtonContact(id = "c1", vcard = "BEGIN:VCARD")), saved)
+        assertEquals(listOf(true, false), outcomes.map { it.isApplied })
+        assertEquals(ProtonErrorCode.CONTACT_UNREADABLE, error.code)
+        assertEquals("contact_save", transport.requests[0].getValue("op").jsonPrimitive.content)
+        assertFalse("id" in transport.requests[0])
+        assertEquals("contact_delete", transport.requests[1].getValue("op").jsonPrimitive.content)
+        assertEquals("c3", transport.requests[2].getValue("id").jsonPrimitive.content)
+    }
+
+    @Test
     fun anErrorStillPersistsItsSessionBeforeThrowing() = runTest {
         val transport = FakeTransport(
             """{"version":1,"error":{"code":"transport_failed","session":${session("3")}}}""",

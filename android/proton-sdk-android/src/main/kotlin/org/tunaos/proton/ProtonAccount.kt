@@ -114,6 +114,23 @@ public class ProtonAccount internal constructor(
     public suspend fun contacts(ids: List<String>): ProtonContacts =
         decode(call("contacts_sync") { put("ids", strings(ids)) })
 
+    /**
+     * Saves [vcard], one vCard 4.0 holding the whole contact, as a new
+     * contact, or in place of the contact [id]. Properties left out are
+     * removed, and every line given is signed or encrypted as the account's
+     * own; see the README's `contact_save` section.
+     */
+    public suspend fun saveContact(vcard: String, id: String? = null): ProtonContactSaved = decode(
+        call("contact_save") {
+            put("vcard", vcard)
+            id?.let { put("id", it) }
+        },
+    )
+
+    /** Deletes at most 50 contacts permanently; one outcome per id, in order. */
+    public suspend fun deleteContacts(ids: List<String>): List<ProtonOutcome> =
+        outcomes(call("contact_delete") { put("ids", strings(ids)) })
+
     /** Fetches and decrypts one message into RFC 5322 bytes. */
     public suspend fun message(id: String): ProtonMessage {
         val result = call("message") { put("id", id) }

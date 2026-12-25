@@ -42,7 +42,9 @@ changes.
   snapshot for reconciliation, and incremental changes from Proton's event
   log.
 - Reading contacts as decrypted vCards with checked signatures, and
-  incremental changes from Proton's event log (no writing).
+  incremental changes from Proton's event log.
+- Saving and deleting contacts, signed and encrypted as Proton's web client
+  does it.
 - Server-side search over message metadata: sender, recipient, subject or
   keyword, folder or label, date range, unread and starred.
 - A cheap `events` poll naming the folders and messages that changed, for
@@ -436,6 +438,52 @@ only the first time and on `refresh`, and ask with `since` no more often
 than Proton's apps poll. Pages are by
 position, so if `total` changes during a walk, start again from page 0.
 
+### `contact_save`
+
+Request: `session`, `vcard` and optional `id`. `vcard` is one vCard 4.0, the
+whole contact, at most 512 KiB, with CRLF or LF line endings. With `id` it
+replaces that contact; without it a new one is created.
+
+**Saving replaces the whole contact: a property left out is removed.** And
+**every line in `vcard` is signed or encrypted as the account's own**,
+including any the caller copied from `unverified_vcard`, so copy from there
+only what the user has accepted.
+
+As in Proton's web client, `FN`, `UID`, `EMAIL`, `KEY`, `PRODID` and the
+`X-PM-*` mail settings (`MIMETYPE`, `ENCRYPT`, `ENCRYPT-UNTRUSTED`, `SIGN`,
+`SCHEME`, `TLS`) go into a signed card, `CATEGORIES` into a clear one, and
+everything else into a signed and encrypted one, all with the primary user
+key. Property lines are stored as given, group prefixes (`item1.`) and folds
+included. In the signed card, spaces and tabs that end a line are stripped (a
+property with one before a fold is unfolded, so that it stays in the value).
+
+Without a `UID`, an update keeps the contact's, and otherwise a random one is
+generated. Supply your own `UID` when creating, and after `timeout` or
+`transport_failed` list the contacts before retrying: the first attempt may
+have been saved.
+
+| key       | value                                    |
+|-----------|------------------------------------------|
+| `id`      | the contact's id                         |
+| `contact` | the saved contact row, as `contacts_sync` returns it |
+| `session` | see rotation                             |
+
+Anything but one vCard 4.0 with a non-empty `FN` and no control characters
+other than tabs and line endings is `invalid_request`. An `id` the server
+does not have is `contact_not_found`; a contact with a card that does not
+decrypt or verify is `contact_unreadable` and is left as it is.
+
+Writing has not been checked against a real account
+([#3](https://github.com/tuna-os/proton-unofficial-sdk/issues/3)).
+
+### `contact_delete`
+
+Request: `session` and `ids` (at most 50 contact ids). Deletes those contacts
+permanently. Result: `outcomes`, per-id as for `delete`, and `session`. An id
+is reported deleted only when the server confirms it; if the answer is
+missing or unreadable for any id, the call fails with `request_failed`, and
+some contacts may be gone: ask `contacts_sync` with `ids`.
+
 ### `search`
 
 Request: `session`, `limit` (1–150, required), at least one criterion,
@@ -794,8 +842,11 @@ Names are trimmed, 1–100 characters without control characters, else
 | `send_failed` | definite send failure: nothing was sent, safe to retry |
 | `send_uncertain` | the submit may have delivered: never retry automatically |
 | `folder_readonly` | a system folder, which cannot be renamed or deleted |
+| `contact_not_found` | the contact id to update does not exist |
+| `contact_unreadable` | the contact to update does not decrypt or verify, so it is not overwritten |
 
-Per-id outcome codes (`mark_read`, `move`, `star`, `label`, `delete`):
+Per-id outcome codes (`mark_read`, `move`, `star`, `label`, `delete`,
+`contact_delete`):
 `null`, `request_failed`, `not_attempted`, or one of `transport_failed` /
 `timeout` / `session_revoked` for the id an outage hit.
 
@@ -1009,7 +1060,7 @@ Hylki builds the helper from a submodule, offline, from `vendor/`:
   `since` for incremental sync.
 - `search` covers metadata only; bodies and attachments are end-to-end
   encrypted (see `search`).
-- Contacts are read-only. The shape of contact events, and the answer for a
+- Writing contacts, the shape of contact events, and the answer for a
   contact that no longer exists, have not been checked against a real
   account.
 - Not yet validated against a live account. To run the live check by hand,

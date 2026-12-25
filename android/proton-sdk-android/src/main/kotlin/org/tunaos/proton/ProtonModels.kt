@@ -147,6 +147,13 @@ public data class ProtonContact(
     @SerialName("unverified_vcard") public val unverifiedVcard: String? = null,
 )
 
+/** A contact as `contact_save` stored it. */
+@Serializable
+public data class ProtonContactSaved(
+    public val id: String,
+    public val contact: ProtonContact,
+)
+
 @Serializable
 public data class ProtonContactsPage(
     public val contacts: List<ProtonContact>,
@@ -221,7 +228,7 @@ public class ProtonMessage(
     public val attachments: List<ProtonAttachmentInfo>,
 )
 
-/** One id's outcome of `mark_read`, `move` or `star`: [code] is null when applied. */
+/** One id's outcome of a batch operation such as `mark_read` or `contact_delete`: [code] is null when applied. */
 public data class ProtonOutcome(
     public val id: String,
     public val wire: String?,
