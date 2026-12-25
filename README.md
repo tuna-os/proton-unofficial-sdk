@@ -1155,7 +1155,8 @@ Hylki builds the helper from a submodule, offline, from `vendor/`:
 - `all_ids` is skipped past 10 000 messages to stay inside the budget; use
   `since` for incremental sync.
 - Calendar events cannot be created, changed or deleted, nor invitations
-  answered: go-proton-api has no call for it.
+  answered: go-proton-api has no call for it. What writing them needs is in
+  [docs/calendar-event-writes.md](docs/calendar-event-writes.md).
 - Contact groups are not resolved: `CATEGORIES` is what the contact's own
   card says. `contact_save` does not create groups or change membership.
 - `search` covers metadata only; bodies and attachments are end-to-end
