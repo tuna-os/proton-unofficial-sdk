@@ -17,6 +17,7 @@ import (
 	proton "github.com/ProtonMail/go-proton-api"
 	"github.com/ProtonMail/gopenpgp/v2/crypto"
 	"github.com/emersion/go-message"
+	"github.com/emersion/go-vcard"
 	"github.com/go-resty/resty/v2"
 )
 
@@ -419,39 +420,91 @@ func (s *apiSession) contactSettings(ctx context.Context, userKR *crypto.KeyRing
 	if err != nil {
 		return proton.ContactSettings{}, s.preSubmit(err)
 	}
-	settings, ok := cardSettings(contact, userKR, address)
-	if !ok {
-		return proton.ContactSettings{}, "send_failed"
-	}
-	return settings, ""
+	return cardSettings(contact, userKR, address)
 }
 
 // The vCard property a contact card lists its addresses under.
 const vcardEmail = "EMAIL"
 
-// cardSettings reads address's settings from the contact's signed card, and
-// reports false for a card that does not verify against the user's keys or
-// settings that do not parse. go-proton-api's GetSettings cannot say so: a
-// card it could not verify, and an address the card spells in another case,
-// both come back as empty settings without an error, which would send in
-// cleartext to a contact whose card demands encryption. So the card is
-// verified here first, and the address is looked up as the card spells it.
-func cardSettings(contact proton.Contact, userKR *crypto.KeyRing, address string) (proton.ContactSettings, bool) {
+// cardSettings reads address's settings from the contact's signed card. It
+// returns send_failed for a card that does not verify against the user's
+// keys, and contact_unreadable for one that verifies but does not say
+// clearly what holds for the address. go-proton-api's GetSettings cannot say
+// so: a card it could not verify, an address the card spells in another case
+// and a property line it could not parse all come back as absent settings
+// without an error. So the card is verified here first, the address is
+// looked up as the card spells it, and the lines are counted.
+func cardSettings(contact proton.Contact, userKR *crypto.KeyRing, address string) (proton.ContactSettings, string) {
 	card, ok := contact.Cards.Get(proton.CardTypeSigned)
 	if !ok {
-		return proton.ContactSettings{}, true
+		return proton.ContactSettings{}, ""
 	}
 	fields, err := card.Get(userKR, vcardEmail)
 	if err != nil {
-		return proton.ContactSettings{}, false
+		return proton.ContactSettings{}, "send_failed"
 	}
-	for _, field := range fields {
-		if strings.EqualFold(field.Value, address) {
-			settings, err := contact.GetSettings(userKR, field.Value, proton.CardTypeSigned)
-			return settings, err == nil
+	index := slices.IndexFunc(fields, func(field *vcard.Field) bool { return strings.EqualFold(field.Value, address) })
+	// The API found the contact by this address, so its card names it.
+	if index < 0 || !settingsReadable(card, userKR, fields[index].Group) {
+		return proton.ContactSettings{}, "contact_unreadable"
+	}
+	settings, err := contact.GetSettings(userKR, fields[index].Value, proton.CardTypeSigned)
+	if err != nil {
+		return proton.ContactSettings{}, "contact_unreadable"
+	}
+	return settings, ""
+}
+
+// The properties a card's settings for an address are in.
+var settingNames = []string{
+	vcard.FieldKey, proton.FieldPMScheme, proton.FieldPMSign, proton.FieldPMEncrypt,
+	proton.FieldPMEncryptUntrusted, proton.FieldPMMIMEType,
+}
+
+// settingsReadable reports whether every setting the card's text has for the
+// address with this group is among those the vCard library read from it, and
+// every key is a data URI, as GetSettings expects.
+func settingsReadable(card *proton.Card, userKR *crypto.KeyRing, group string) bool {
+	written := map[string]int{}
+	for _, line := range strings.Split(unfoldCard(card.Data), "\n") {
+		name := line
+		if end := strings.IndexAny(line, ";:"); end >= 0 {
+			name = line[:end]
+		}
+		lineGroup := ""
+		if dot := strings.LastIndexByte(name, '.'); dot >= 0 {
+			lineGroup, name = name[:dot], name[dot+1:]
+		}
+		// Groups and names have no case.
+		if strings.EqualFold(strings.TrimSpace(lineGroup), group) {
+			written[strings.ToUpper(strings.TrimSpace(name))]++
 		}
 	}
-	return proton.ContactSettings{}, true
+	for _, name := range settingNames {
+		fields, err := card.Get(userKR, name)
+		if err != nil {
+			return false
+		}
+		for _, field := range fields {
+			if field.Group != group {
+				continue
+			}
+			written[name]--
+			if name == vcard.FieldKey && !strings.Contains(field.Value, ",") {
+				return false
+			}
+		}
+		if written[name] != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// unfoldCard joins the lines a vCard continues on the next one.
+func unfoldCard(text string) string {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	return strings.NewReplacer("\n ", "", "\n\t", "").Replace(text)
 }
 
 // withReplyTos adds Reply-To addresses to the draft-create body, which
