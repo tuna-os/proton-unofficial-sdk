@@ -1,9 +1,12 @@
 package protonsdk
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -346,5 +349,226 @@ func TestContactsSyncReportsABrokenVCardAsUnreadable(t *testing.T) {
 				t.Fatalf("unreadable = %v, contacts = %v", unreadable, got["contacts"])
 			}
 		})
+	}
+}
+
+// roundTrip adapts a function to http.RoundTripper.
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// rewriteEvents rewrites every successful events response, which the test
+// server never fills with contacts. n counts the responses from 0. Call it
+// after newFixture, which restores the transport.
+func rewriteEvents(t *testing.T, rewrite func(n int, body map[string]any)) {
+	t.Helper()
+	next, n := apiTransport, 0
+	apiTransport = roundTrip(func(r *http.Request) (*http.Response, error) {
+		response, err := next.RoundTrip(r)
+		dir, last := path.Split(r.URL.Path)
+		if err != nil || response.StatusCode != http.StatusOK || dir != "/core/v4/events/" || last == "latest" {
+			return response, err
+		}
+		defer response.Body.Close()
+		body := map[string]any{}
+		if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+			return nil, err
+		}
+		rewrite(n, body)
+		n++
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		response.Body = io.NopCloser(bytes.NewReader(encoded))
+		response.ContentLength = int64(len(encoded))
+		response.Header.Del("Content-Length")
+		return response, nil
+	})
+}
+
+func contactEvent(id string, action proton.EventAction) map[string]any {
+	return map[string]any{"ID": id, "Action": action}
+}
+
+// contactChanges polls a fresh account whose events responses are rewritten.
+func contactChanges(t *testing.T, rewrite func(n int, body map[string]any)) map[string]any {
+	t.Helper()
+	f := newFixture(t)
+	f.user("alice")
+	session := loginAs(t, "alice")
+	since := result(t, call(t, map[string]any{"op": "contacts_sync", "session": session, "since": "abc"}))["event_id"]
+	rewriteEvents(t, rewrite)
+	return call(t, map[string]any{"op": "contacts_sync", "session": session, "since": since})
+}
+
+func TestContactsSyncPageZeroNamesTheEventID(t *testing.T) {
+	f := newFixture(t)
+	f.user("alice")
+	alice := f.account("alice")
+	for _, name := range []string{"a", "b"} {
+		alice.contact(t, name, alice.card(t, proton.CardTypeSigned, vcard.FieldFormattedName, name))
+	}
+	session := loginAs(t, "alice")
+	first := result(t, call(t, map[string]any{"op": "contacts_sync", "session": session, "limit": 1}))
+	if id, _ := first["event_id"].(string); id == "" {
+		t.Fatalf("page 0 = %v", first)
+	}
+	second := result(t, call(t, map[string]any{"op": "contacts_sync", "session": session, "limit": 1, "page": 1}))
+	if _, ok := second["event_id"]; ok {
+		t.Fatalf("page 1 = %v", second)
+	}
+}
+
+func TestContactsSyncSinceNamesChangedContacts(t *testing.T) {
+	reply := contactChanges(t, func(n int, body map[string]any) {
+		switch n {
+		case 0:
+			body["More"] = 1
+			body["Contacts"] = []any{
+				contactEvent("made", proton.EventCreate),
+				contactEvent("changed", proton.EventUpdate),
+				contactEvent("gone", proton.EventDelete),
+				contactEvent("made-then-gone", proton.EventCreate),
+				contactEvent("gone-then-made", proton.EventDelete),
+				contactEvent("../bad", proton.EventCreate),
+			}
+		case 1:
+			body["Contacts"] = []any{
+				contactEvent("made-then-gone", proton.EventDelete),
+				contactEvent("gone-then-made", proton.EventCreate),
+			}
+		}
+	})
+	got := result(t, reply)
+	if got["refresh"] != false || got["more"] != false || got["session"] == nil || got["event_id"] == "" {
+		t.Fatalf("contacts_sync = %v", got)
+	}
+	if updated := stringsOf(t, got["updated"]); !slices.Equal(updated, []string{"made", "changed", "gone-then-made"}) {
+		t.Fatalf("updated = %v", updated)
+	}
+	if deleted := stringsOf(t, got["deleted"]); !slices.Equal(deleted, []string{"gone", "made-then-gone"}) {
+		t.Fatalf("deleted = %v", deleted)
+	}
+}
+
+func TestContactsSyncSinceReportsMore(t *testing.T) {
+	got := result(t, contactChanges(t, func(_ int, body map[string]any) {
+		body["More"] = 1
+		body["Contacts"] = []any{contactEvent("made", proton.EventCreate)}
+	}))
+	if got["more"] != true || got["refresh"] != false || !slices.Equal(stringsOf(t, got["updated"]), []string{"made"}) {
+		t.Fatalf("contacts_sync = %v", got)
+	}
+}
+
+func TestContactsSyncSinceAsksForARefresh(t *testing.T) {
+	for name, flag := range map[string]proton.RefreshFlag{"mail": proton.RefreshMail, "contacts": 2, "all": proton.RefreshAll} {
+		t.Run(name, func(t *testing.T) {
+			got := result(t, contactChanges(t, func(_ int, body map[string]any) {
+				body["Refresh"] = flag
+				body["More"] = 1
+				body["Contacts"] = []any{contactEvent("made", proton.EventCreate)}
+			}))
+			if got["refresh"] != true || got["more"] != false ||
+				len(stringsOf(t, got["updated"])) != 0 || len(stringsOf(t, got["deleted"])) != 0 {
+				t.Fatalf("contacts_sync = %v", got)
+			}
+		})
+	}
+	t.Run("stale event id", func(t *testing.T) {
+		f := newFixture(t)
+		f.user("alice")
+		got := result(t, call(t, map[string]any{"op": "contacts_sync", "session": loginAs(t, "alice"), "since": "abc"}))
+		if got["refresh"] != true || got["more"] != false || got["event_id"] == "" || got["event_id"] == "abc" ||
+			len(stringsOf(t, got["updated"])) != 0 || len(stringsOf(t, got["deleted"])) != 0 {
+			t.Fatalf("contacts_sync = %v", got)
+		}
+	})
+}
+
+func TestContactsSyncSinceFailsOnAMalformedContactsField(t *testing.T) {
+	for name, contacts := range map[string]any{
+		"not a list":    "x",
+		"not an object": []any{1},
+		"numeric id":    []any{map[string]any{"ID": 1, "Action": 1}},
+		"no action":     []any{map[string]any{"ID": "made"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reply := contactChanges(t, func(_ int, body map[string]any) { body["Contacts"] = contacts })
+			if code := errorCode(t, reply); code != "request_failed" {
+				t.Fatalf("code = %q", code)
+			}
+		})
+	}
+}
+
+func TestContactsSyncByIDs(t *testing.T) {
+	f := newFixture(t)
+	f.user("alice")
+	alice := f.account("alice")
+	signed := func(name string) *proton.Card {
+		return alice.card(t, proton.CardTypeSigned, vcard.FieldFormattedName, name)
+	}
+	whole := alice.contact(t, "Ada", signed("Ada"))
+	forged := signed("Mallory")
+	forged.Data = strings.Replace(forged.Data, "Mallory", "Eve", 1)
+	broken := alice.contact(t, "Mallory", forged)
+	other := alice.contact(t, "Bob", signed("Bob"))
+	session := loginAs(t, "alice")
+	f.failOn(func(r *http.Request) bool { return r.URL.Path == "/contacts/v4/deleted" },
+		http.StatusUnprocessableEntity, `{"Code":2501,"Error":"server text"}`)
+
+	got := result(t, call(t, map[string]any{"op": "contacts_sync", "session": session, "ids": []string{whole, "deleted", broken}}))
+	if got["session"] == nil || len(got["contacts"].([]any)) != 1 ||
+		!slices.Equal(stringsOf(t, got["unreadable"]), []string{broken}) ||
+		!slices.Equal(stringsOf(t, got["deleted"]), []string{"deleted"}) {
+		t.Fatalf("contacts_sync = %v", got)
+	}
+	if row := contactRow(t, got, whole); row["vcard"] != vcardOf("FN:Ada") {
+		t.Fatalf("row = %v", row)
+	}
+
+	// Any other refusal is not proof of a deletion.
+	f.failOn(func(r *http.Request) bool { return r.URL.Path == "/contacts/v4/"+other },
+		http.StatusUnprocessableEntity, `{"Code":2061,"Error":"server text"}`)
+	reply := call(t, map[string]any{"op": "contacts_sync", "session": session, "ids": []string{whole, other}})
+	if code := errorCode(t, reply); code != "request_failed" {
+		t.Fatalf("code = %q", code)
+	}
+}
+
+func TestContactsSyncSinceHandsBackARotatedSession(t *testing.T) {
+	f := newFixture(t)
+	f.user("alice")
+	f.srv.SetAuthLife(time.Second)
+	session := loginAs(t, "alice")
+	time.Sleep(1500 * time.Millisecond)
+	got := result(t, call(t, map[string]any{"op": "contacts_sync", "session": session, "since": "abc"}))
+	if got["session"].(map[string]any)["refresh_token"] == session["refresh_token"] {
+		t.Fatal("the reply still carries the pre-refresh token")
+	}
+}
+
+func TestContactsSyncRefusesMixedModes(t *testing.T) {
+	session := `"session":{"login":"a","user_id":"u","uid":"i","access_token":"a","refresh_token":"r"}`
+	tooMany := `"ids":[` + strings.Repeat(`"a",`, 50) + `"a"]`
+	for name, tc := range map[string]struct{ fields, code string }{
+		"no mode":         {``, "invalid_request"},
+		"page alone":      {`,"page":0`, "invalid_request"},
+		"limit and since": {`,"limit":1,"since":"a"`, "invalid_request"},
+		"limit and ids":   {`,"limit":1,"ids":["a"]`, "invalid_request"},
+		"since and ids":   {`,"since":"a","ids":["a"]`, "invalid_request"},
+		"page and since":  {`,"page":0,"since":"a"`, "invalid_request"},
+		"page and ids":    {`,"page":0,"ids":["a"]`, "invalid_request"},
+		"no ids":          {`,"ids":[]`, "invalid_request"},
+		"too many ids":    {`,` + tooMany, "invalid_request"},
+		"path since":      {`,"since":"../x"`, "invalid_id"},
+		"empty since":     {`,"since":""`, "invalid_id"},
+		"path id":         {`,"ids":["a","../x"]`, "invalid_id"},
+	} {
+		if got := codeOf(t, `{"version":1,"op":"contacts_sync",`+session+tc.fields+`}`); got != tc.code {
+			t.Errorf("%s code = %q, want %q", name, got, tc.code)
+		}
 	}
 }

@@ -156,6 +156,33 @@ public data class ProtonContactsPage(
     public val total: Int,
     /** Pass as `page` for the next page; null at the end. */
     @SerialName("next_page") public val nextPage: Int? = null,
+    /** On page 0 only: ask for changes from here once the walk is done. */
+    @SerialName("event_id") public val eventId: String? = null,
+)
+
+/** What changed in the address book since an event id. */
+@Serializable
+public data class ProtonContactChanges(
+    /** Ask from here next time. */
+    @SerialName("event_id") public val eventId: String,
+    /** The changes cannot be told: list the address book again. */
+    public val refresh: Boolean,
+    /** More events wait: ask again right away. */
+    public val more: Boolean,
+    /** Ids of contacts created or changed. */
+    public val updated: List<String>,
+    /** Ids of contacts deleted. */
+    public val deleted: List<String>,
+)
+
+/** Contacts read by id. */
+@Serializable
+public data class ProtonContacts(
+    public val contacts: List<ProtonContact>,
+    /** Ids of contacts with a card that does not decrypt or verify; none of their data is returned. */
+    public val unreadable: List<String>,
+    /** Ids the server no longer has. */
+    public val deleted: List<String>,
 )
 
 /** The result of one `events` poll. */

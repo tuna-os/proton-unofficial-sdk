@@ -107,7 +107,7 @@ class ProtonAccountTest {
     @Test
     fun contactsSyncDecodesAPage() = runTest {
         val transport = FakeTransport(
-            """{"version":1,"result":{"contacts":[{"id":"c1","vcard":"BEGIN:VCARD","unverified_vcard":null}],"unreadable":["c2"],"total":3,"next_page":1,"session":${session("2")}}}""",
+            """{"version":1,"result":{"contacts":[{"id":"c1","vcard":"BEGIN:VCARD","unverified_vcard":null}],"unreadable":["c2"],"total":3,"next_page":1,"event_id":"ev1","session":${session("2")}}}""",
         )
         val account = ProtonClient(transport, StandardTestDispatcher(testScheduler)).account(ProtonSession(session("1")), RecordingStore())
 
@@ -117,8 +117,28 @@ class ProtonAccountTest {
         assertEquals(listOf("c2"), page.unreadable)
         assertEquals(3, page.total)
         assertEquals(1, page.nextPage)
+        assertEquals("ev1", page.eventId)
         assertEquals("contacts_sync", transport.requests[0].getValue("op").jsonPrimitive.content)
         assertFalse("page" in transport.requests[0])
+    }
+
+    @Test
+    fun contactChangesAndContactsByIdDecode() = runTest {
+        val transport = FakeTransport(
+            """{"version":1,"result":{"event_id":"ev2","refresh":false,"more":true,"updated":["c1"],"deleted":["c2"],"session":${session("2")}}}""",
+            """{"version":1,"result":{"contacts":[{"id":"c1","vcard":"BEGIN:VCARD"}],"unreadable":[],"deleted":["c3"],"session":${session("3")}}}""",
+        )
+        val account = ProtonClient(transport, StandardTestDispatcher(testScheduler)).account(ProtonSession(session("1")), RecordingStore())
+
+        val changes = account.contactChanges("ev1")
+        val read = account.contacts(listOf("c1", "c3"))
+
+        assertEquals(ProtonContactChanges("ev2", refresh = false, more = true, updated = listOf("c1"), deleted = listOf("c2")), changes)
+        assertEquals(listOf(ProtonContact(id = "c1", vcard = "BEGIN:VCARD")), read.contacts)
+        assertEquals(listOf("c3"), read.deleted)
+        assertEquals("ev1", transport.requests[0].getValue("since").jsonPrimitive.content)
+        assertEquals(2, transport.requests[1].getValue("ids").jsonArray.size)
+        assertFalse("limit" in transport.requests[1])
     }
 
     @Test
