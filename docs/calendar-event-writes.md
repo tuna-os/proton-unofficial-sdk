@@ -62,7 +62,20 @@ From `WC:app/getSyncMultipleEventsPayload.ts` and `WC:cal/formatData.ts`:
 | `Permissions` | 1 | 1 |
 | `IsPersonalSingleEdit` | boolean | kept or changed |
 | `IsOrganizer`, `IsBreakingChange` | no | 0 or 1 |
-| `AddedProtonAttendees`, `RemovedAttendeeAddresses`, `CancelledOccurrenceContent` | when attendees change | when attendees change |
+| `AddedProtonAttendees` | only when Proton addresses are invited | the same |
+| `RemovedAttendeeAddresses` | no | only when attendees are removed |
+| `CancelledOccurrenceContent` | no | only on one kind of series update (below) |
+
+`CancelledOccurrenceContent` does not follow from an attendee change. It goes on
+the series' `EXDATE` update when the organizer deletes one occurrence, sends a
+cancellation, and the occurrence has Proton attendees. It is left out if the
+occurrence is a changed one that is not marked `IsPersonalSingleEdit`
+(`WC:app/eventActions/getDeleteRecurringEventActions.ts`). It holds one signed
+card (type 2): the shared signed part of the cancelled occurrence, signed like
+the other cards (`WC:cal/serialize.ts`, `cancelledOccurrenceSharedPart`). For an
+occurrence with no event of its own, that part is built from the series with the
+occurrence's `DTSTART` and `DTEND`, a `RECURRENCE-ID` and a raised `SEQUENCE`
+(`WC:app/recurrence/createSingleCancelledRecurrence.ts`).
 
 ### Which property goes in which card
 
@@ -70,18 +83,21 @@ Card types are 0 clear, 1 encrypted, 2 signed, 3 both
 (`WC:shared/calendar/constants.ts`, `CALENDAR_CARD_TYPE` and the `*_FIELDS`
 lists; `WC:cal/veventHelper.ts`, `getVeventParts`).
 
-| card | type | properties (all cards also carry `UID`, `DTSTAMP`) |
+| card | type | properties (the shared and calendar cards also carry `UID`, `DTSTAMP`) |
 |---|---|---|
 | shared signed | 2 | `DTSTART`, `DTEND`, `RECURRENCE-ID`, `RRULE`, `EXDATE`, `ORGANIZER`, `SEQUENCE`, `X-PM-CONFERENCE-ID` |
 | shared encrypted | 3 | `CREATED`, `DESCRIPTION`, `SUMMARY`, `LOCATION`, `X-PM-CONFERENCE-URL`, **and every property not listed in this table** |
 | calendar signed | 2 | `EXDATE`, `STATUS`, `TRANSP` |
 | calendar encrypted | 3 | `COMMENT` |
-| attendees encrypted | 3 | `ATTENDEE` (with `X-PM-TOKEN`, without `PARTSTAT`) |
+| attendees encrypted | 3 | `UID`, `ATTENDEE` (with `X-PM-TOKEN`, without `PARTSTAT`); no `DTSTAMP` |
 
-Both shared cards are always sent. A calendar or attendees card with nothing
-but `UID` and `DTSTAMP` is left out. `COLOR` and `VALARM` are in no card: they
-travel as `Color` and `Notifications`. A personal part is computed but not
-sent (`WC:cal/serialize.ts`).
+Both shared cards are sent on every create and update, except when an invited
+attendee moves an event to another calendar. A calendar card with nothing but
+`UID` and `DTSTAMP` is left out, and so is the attendees card when there are no
+attendees. `COLOR`, `VALARM` and the client's
+`encryptedTitle` are in no card: they travel as `Color`, `Notifications` and
+`VideoConferencingData`. A personal part is computed but not sent
+(`WC:cal/serialize.ts`).
 
 Each card is a `VCALENDAR` around one `VEVENT`, with CRLF line ends and a
 `PRODID` (`WC:cal/veventHelper.ts`, `toResult`; `WC:cal/helper.ts`, `wrap`).
@@ -123,24 +139,46 @@ A series is one event with `RRULE`. A changed occurrence is a further event
 with the same `UID`, a `RECURRENCE-ID` and no `RRULE` or `EXDATE`
 (`WC:app/recurrence/createSingleRecurrence.ts`). The choices map to sync
 entries as follows (`WC:app/eventActions/getSaveRecurringEventActions.ts` and
-`getDeleteRecurringEventActions.ts`):
+`getDeleteRecurringEventActions.ts`). The table is for an event without
+attendees, or for the organizer of an invitation; an invited attendee differs
+as listed after it.
 
 | action | entries |
 |---|---|
 | change one occurrence, first time | create the occurrence; also update the series if it has no `SEQUENCE` |
-| change it again | update the occurrence |
-| delete one occurrence | update the series with an `EXDATE`; delete the occurrence's event if it has one |
-| change this and following | update the series to end before it; create a new series with a new `UID` (`<old>_R<start>@...`); delete later changed occurrences |
-| delete this and following | shorten the series (`COUNT` or `UNTIL`); delete later changed occurrences |
+| change it again | update the occurrence; also update the series if it still has no `SEQUENCE` |
+| delete one occurrence | update the series with an `EXDATE` (and, in the case in section 1, `CancelledOccurrenceContent`); delete the occurrence's event if it has one |
+| change this and following | update the series to end before it; create a new series with a new `UID` (`<old>_R<start>@...`); delete the changed occurrences from there on |
+| delete this and following | shorten the series (`COUNT` or `UNTIL`); delete the changed occurrences from there on |
 | change all | update the series; delete changed occurrences, or merge the change into them, depending on what changed |
 | delete all | delete the series and every changed occurrence |
 
+For an invited attendee:
+
+- **Delete one occurrence** is offered on a changed occurrence
+  (`getDeleteEventActions.ts`), and sends no `EXDATE` update through sync. For a
+  Proton-to-Proton invitation (`IsProtonProtonInvite`) the web client does not
+  delete the event: it calls `PUT .../events/{id}/attendee_delete_single_edit`
+  with `{CalendarEventContent}`, one signed card holding `UID`, `DTSTAMP`, the
+  series' `EXDATE`, and `STATUS` and `TRANSP` if present
+  (`WC:app/getAttendeeDeleteSingleEditPayload.ts`). Otherwise it deletes the
+  occurrence's event through sync.
+- **Delete all** deletes the series and only the *cancelled* changed
+  occurrences. It deletes every one only with `deleteSingleEdits`, which the web
+  client sets for a disabled calendar (`getRecurringDeleteType.ts`).
+- **Change all** deletes no changed occurrence.
+
+A change of only the answer or the reminders of an existing event takes the
+routes under "Attendees and invitations" and "Reminders" instead of sync.
+
 `SEQUENCE` goes up when times change or the rule stops being a subset of the
-old one (`WC:app/eventActions/sequence.ts`); the server is said to complain
-otherwise (comment in the recurring-save file, *unverified*). Supported rules
-are limited (`WC:cal/recurrence/rrule.ts`, `getIsRruleSupported`). These
-entries travel in one request but are answered one by one, so a partial
-failure can leave a series half-changed.
+old one (`WC:app/eventActions/sequence.ts`). "This and following" always raises
+it on the shortened series, and the new series starts at 0. A series with no
+`SEQUENCE` is given one when an occurrence is changed, because the server is
+said to complain otherwise (comment in the recurring-save file, *unverified*).
+Supported rules are limited (`WC:cal/recurrence/rrule.ts`,
+`getIsRruleSupported`). The entries for one calendar travel in one request but
+are answered one by one, so a partial failure can leave a series half-changed.
 
 ### Attendees and invitations
 
