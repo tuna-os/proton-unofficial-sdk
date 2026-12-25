@@ -96,10 +96,13 @@ func (s *apiSession) get(ctx context.Context, path string, query url.Values, tar
 	return nil
 }
 
-// notFound reports whether the server refused the object a request named,
-// rather than failing the request.
+// codeNotExists is Proton's code for an object that does not exist.
+const codeNotExists proton.Code = 2501
+
+// notFound reports whether the server does not have the object a request
+// named. Any other refusal must not pass for a deletion.
 func notFound(err error) bool {
 	var apiErr *proton.APIError
-	return errors.As(err, &apiErr) &&
-		(apiErr.Status == http.StatusNotFound || apiErr.Status == http.StatusUnprocessableEntity)
+	return errors.As(err, &apiErr) && (apiErr.Status == http.StatusNotFound ||
+		(apiErr.Status == http.StatusUnprocessableEntity && apiErr.Code == codeNotExists))
 }

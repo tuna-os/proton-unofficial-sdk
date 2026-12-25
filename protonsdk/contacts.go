@@ -258,6 +258,23 @@ type logItem struct {
 	Action proton.EventAction
 }
 
+// UnmarshalJSON refuses an item without an action, which would read as a
+// deletion.
+func (i *logItem) UnmarshalJSON(data []byte) error {
+	var item struct {
+		ID     string
+		Action *proton.EventAction
+	}
+	if err := json.Unmarshal(data, &item); err != nil {
+		return err
+	}
+	if item.Action == nil {
+		return errUnexpectedReply
+	}
+	i.ID, i.Action = item.ID, *item.Action
+	return nil
+}
+
 // logStep is one step of a change log.
 type logStep struct {
 	eventID string

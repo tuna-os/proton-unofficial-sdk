@@ -411,6 +411,27 @@ func TestContactsSyncReplaysTheEventLog(t *testing.T) {
 	}
 }
 
+func TestContactsSyncReportsNoDeletionItWasNotTold(t *testing.T) {
+	f := newFixture(t)
+	f.user("alice")
+	session := loginAs(t, "alice")
+	book := newAddressBook(f)
+	book.log = append(book.log, map[string]any{"Contacts": []any{map[string]any{"ID": "c1"}}})
+	reply := call(t, map[string]any{"op": "contacts_sync", "session": session, "since": "ev0"})
+	if reply["error"] == nil || reply["result"] != nil {
+		t.Fatalf("a change without an action: reply = %v", reply)
+	}
+	for _, refused := range []struct {
+		status int
+		code   proton.Code
+		gone   bool
+	}{{404, 0, true}, {422, 2501, true}, {422, 2001, false}, {500, 2501, false}} {
+		if got := notFound(&proton.APIError{Status: refused.status, Code: refused.code}); got != refused.gone {
+			t.Errorf("%d with code %d: gone = %v", refused.status, refused.code, got)
+		}
+	}
+}
+
 func TestContactsSyncStopsAtEnoughChanges(t *testing.T) {
 	f := newFixture(t)
 	f.user("alice")
