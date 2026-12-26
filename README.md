@@ -1114,6 +1114,11 @@ the Maven zip as assets — the same shape as
 Android artifact, so an app consumes both the same way. Bump
 `VERSION_NAME` in `android/gradle.properties` with the tag.
 
+To release without pushing a tag, run CI by hand on `main` with `release`
+checked (Actions → CI → Run workflow, or
+`gh workflow run ci.yml --ref main -f release=true`). It publishes
+`v<VERSION_NAME>` from that commit, and fails if the tag or release exists.
+
 A merged security fix protects nobody until it is in a release. The daily
 run of `.github/workflows/govulncheck.yml` (job "security fixes waiting for
 a release") fails when a commit on `main` whose title starts with

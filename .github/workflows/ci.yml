@@ -2,7 +2,8 @@ name: CI
 
 # Go tests against go-proton-api's in-process server (no account, no Proton
 # traffic), the gomobile bindings, the Kotlin wrapper's JVM tests and its
-# AAR. A v* tag also publishes the release.
+# AAR. A v* tag, or a dispatch on main with `release` set, also publishes the
+# release.
 
 on:
   push:
@@ -10,12 +11,17 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      release:
+        description: 'Publish v<VERSION_NAME> as a GitHub release (main only)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
-# A newer push to a PR cancels the superseded run. Pushes to main and tag
-# releases are never cancelled, so a publish cannot be cut short.
+# A newer push to a PR cancels the superseded run. Runs on main and tag
+# releases are never cancelled once started, so a publish cannot be cut short.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -119,8 +125,10 @@ jobs:
       - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
-          # Tag builds feed the release: they do not use a cache.
-          cache: ${{ !startsWith(github.ref, 'refs/tags/') }}
+          # Tag builds and release dispatches feed the release: they do not
+          # use a cache. zizmor reads only the tag test, hence the ignores here
+          # and on the Gradle step.
+          cache: ${{ !startsWith(github.ref, 'refs/tags/') && !inputs.release }} # zizmor: ignore[cache-poisoning]
 
       - uses: actions/setup-java@v6.3.0
         with:
@@ -129,7 +137,7 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v6.4.1
         with:
-          cache-disabled: ${{ startsWith(github.ref, 'refs/tags/') }}
+          cache-disabled: ${{ startsWith(github.ref, 'refs/tags/') || inputs.release == true }} # zizmor: ignore[cache-poisoning]
 
       - name: NDK and gomobile
         run: |
@@ -153,7 +161,9 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') ||
+      (github.event_name == 'workflow_dispatch' && inputs.release && github.ref == 'refs/heads/main')
     needs: [go, android]
     runs-on: ubuntu-latest
     permissions:
@@ -169,16 +179,37 @@ jobs:
           path: dist
 
       - name: Check the version
+        id: version
         run: |
           version="$(sed -n 's/^VERSION_NAME=//p' android/gradle.properties)"
-          test "v$version" = "$GITHUB_REF_NAME" || {
-            echo "tag $GITHUB_REF_NAME does not match VERSION_NAME $version" >&2
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            test "v$version" = "$GITHUB_REF_NAME" || {
+              echo "tag $GITHUB_REF_NAME does not match VERSION_NAME $version" >&2
+              exit 1
+            }
+          elif ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "VERSION_NAME '$version' is not of the form N.N.N" >&2
             exit 1
-          }
+          fi
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
 
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag \
-            --title "$GITHUB_REF_NAME" --notes-file CHANGELOG.md
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            gh release create "$TAG" dist/* --verify-tag \
+              --title "$TAG" --notes-file CHANGELOG.md
+          else
+            # Lists, not lookups by name: an API error stops the step here and
+            # cannot pass for "no such tag". The releases include drafts.
+            tags="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" --jq '.[].ref')"
+            releases="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')"
+            if grep -qxF "refs/tags/$TAG" <<< "$tags" || grep -qxF "$TAG" <<< "$releases"; then
+              echo "tag or release $TAG already exists" >&2
+              exit 1
+            fi
+            gh release create "$TAG" dist/* --target "$GITHUB_SHA" \
+              --title "$TAG" --notes-file CHANGELOG.md
+          fi
