@@ -16,14 +16,27 @@ import (
 // contact export, a calendar's bootstrap, its change log) and drops fields
 // of others (the contacts in an event, a calendar event's recurrence). Its
 // two public request hooks fill the gap: one points a request at another
-// path, the other reads the reply it received. Authentication, the token
-// refresh, retries, the client identification and the errors stay the
-// library's own.
+// path or changes what it sends, the other reads the reply it received.
+// Authentication, the token refresh, retries, the client identification and
+// the errors stay the library's own.
+//
+// A hook cannot be removed and serve mode keeps a client for many requests,
+// so these two are the only ones, and each acts only on what the context of
+// a request carries.
 
 type (
 	routeKey    struct{}
+	editKey     struct{}
 	responseKey struct{}
 )
+
+// edit changes a request before it is sent, once per attempt.
+type edit func(*resty.Request) error
+
+// withEdit applies change to the requests made under the context.
+func withEdit(ctx context.Context, change edit) context.Context {
+	return context.WithValue(ctx, editKey{}, change)
+}
 
 // route is where a request goes instead of the path the library gave it.
 type route struct {
@@ -59,13 +72,16 @@ func watchResponses(ctx context.Context) (context.Context, *responses) {
 	return context.WithValue(ctx, responseKey{}, seen), seen
 }
 
-// addHooks installs the two hooks; a request whose context carries neither
-// value is left as it is.
+// addHooks installs the two hooks; a request whose context carries none of
+// their values is left as it is.
 func addHooks(client *proton.Client) {
 	client.AddPreRequestHook(func(_ *resty.Client, request *resty.Request) error {
 		if to, ok := request.Context().Value(routeKey{}).(route); ok {
 			request.URL = to.path
 			request.QueryParam = to.query
+		}
+		if change, ok := request.Context().Value(editKey{}).(edit); ok {
+			return change(request)
 		}
 		return nil
 	})

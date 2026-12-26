@@ -137,12 +137,12 @@ func (s *apiSession) search(ctx context.Context, query searchQuery, limit int, c
 	if code := s.checkFolder(ctx, query.folder); code != "" {
 		return s.fail(code)
 	}
-	s.addSearchFields(query.apiFields())
+	listing := withSearchFields(ctx, query.apiFields())
 	hits := []map[string]any{}
 	filter := proton.MessageFilter{LabelID: query.folder, Desc: true, EndID: cursor}
 	isEnd := false
 	for pages := 0; len(hits) < limit && !isEnd && pages < searchPages; pages++ {
-		page, err := s.client.GetMessageMetadataPage(ctx, 0, pageSize, filter)
+		page, err := s.client.GetMessageMetadataPage(listing, 0, pageSize, filter)
 		if err != nil {
 			return s.failErr(err)
 		}
@@ -217,13 +217,13 @@ func (q searchQuery) apiFields() map[string]any {
 	return fields
 }
 
-// addSearchFields adds fields to this session's message listings. The
-// session is this one operation's, so every listing it makes is the search.
-func (s *apiSession) addSearchFields(fields map[string]any) {
+// withSearchFields adds fields to the message listings made under the
+// context, which are the search's own.
+func withSearchFields(ctx context.Context, fields map[string]any) context.Context {
 	if len(fields) == 0 {
-		return
+		return ctx
 	}
-	s.client.AddPreRequestHook(func(_ *resty.Client, r *resty.Request) error {
+	return withEdit(ctx, func(r *resty.Request) error {
 		if r.Method != http.MethodPost || r.URL != "/mail/v4/messages" ||
 			r.Header.Get("X-HTTP-Method-Override") != http.MethodGet {
 			return nil

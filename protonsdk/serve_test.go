@@ -6,10 +6,16 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	proton "github.com/ProtonMail/go-proton-api"
 )
 
 // serving is one helper run in serve mode, fed a line at a time.
@@ -220,5 +226,162 @@ func TestServeKeepsOneShotRuns(t *testing.T) {
 				t.Fatalf("Serve(%q) = %q, want %q", tc.in, out.String(), want)
 			}
 		})
+	}
+}
+
+// captureBodies records the JSON bodies of the requests match picks, in
+// order.
+func captureBodies(t *testing.T, f *fixture, match func(*http.Request) bool) func() []map[string]any {
+	var (
+		mu     sync.Mutex
+		bodies []map[string]any
+	)
+	f.setIntercept(func(_ http.ResponseWriter, r *http.Request, _ func(http.ResponseWriter)) bool {
+		if match(r) {
+			raw, err := io.ReadAll(r.Body)
+			var body map[string]any
+			if err == nil {
+				err = json.Unmarshal(raw, &body)
+			}
+			if err != nil {
+				t.Errorf("request body: %v", err)
+			}
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+			mu.Lock()
+			bodies = append(bodies, body)
+			mu.Unlock()
+		}
+		return false
+	})
+	return func() []map[string]any {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(bodies)
+	}
+}
+
+func TestServeKeepsAReplyToToItsOwnDraft(t *testing.T) {
+	f := newFixture(t)
+	f.user("alice")
+	session := loginAs(t, "alice")
+	s := startServing(t)
+	drafts := captureBodies(t, f, func(r *http.Request) bool {
+		return r.Method == http.MethodPost && r.URL.Path == draftsPath && r.Header.Get("X-HTTP-Method-Override") == ""
+	})
+	steps := []struct{ op, replyTo string }{
+		{"send", "one@proton.local"},
+		{"send", ""},
+		{"send", "two@proton.local"},
+		{"save_draft", ""},
+		{"save_draft", "three@proton.local"},
+		{"send", ""},
+	}
+	for _, step := range steps {
+		replyTos := []map[string]any{}
+		if step.replyTo != "" {
+			replyTos = to(step.replyTo)
+		}
+		request := sendRequest(session, to("dave@example.com"), map[string]any{"reply_tos": replyTos})
+		if step.op == "save_draft" {
+			request["op"] = step.op
+			delete(request, "delivery")
+			delete(request, "ordinary_confirmed")
+		}
+		session = result(t, s.call(request))["session"].(map[string]any)
+	}
+	got := drafts()
+	if len(got) != len(steps) {
+		t.Fatalf("%d drafts created, want %d", len(got), len(steps))
+	}
+	for i, step := range steps {
+		var addresses []string
+		rows, _ := got[i]["Message"].(map[string]any)["ReplyTos"].([]any)
+		for _, row := range rows {
+			addresses = append(addresses, row.(map[string]any)["Address"].(string))
+		}
+		if strings.Join(addresses, ",") != step.replyTo {
+			t.Errorf("draft %d (%s): Reply-To = %v, want %q", i, step.op, addresses, step.replyTo)
+		}
+	}
+}
+
+func TestServeKeepsSearchCriteriaToTheSearch(t *testing.T) {
+	f, s, session, _ := servingAlice(t)
+	listings := captureBodies(t, f, func(r *http.Request) bool {
+		return r.Method == http.MethodPost && r.URL.Path == draftsPath && r.Header.Get("X-HTTP-Method-Override") == http.MethodGet
+	})
+	// listed runs one request and returns the listings it made.
+	listed := func(request map[string]any) []map[string]any {
+		before := len(listings())
+		request["session"] = session
+		result(t, s.call(request))
+		made := listings()[before:]
+		if len(made) == 0 {
+			t.Fatalf("%v made no listing", request["op"])
+		}
+		return made
+	}
+	listed(map[string]any{"op": "search", "limit": 10, "subject": "hello", "sender": "ada"})
+	later := listed(map[string]any{"op": "sync", "limit": 1})
+	later = append(later, listed(map[string]any{"op": "empty_folder", "folder": proton.TrashLabel})...)
+	for _, body := range later {
+		if body["Keyword"] != nil || body["From"] != nil {
+			t.Errorf("a later listing carries the search: %v", body)
+		}
+	}
+	for _, body := range listed(map[string]any{"op": "search", "limit": 10, "recipient": "bob"}) {
+		if body["Recipients"] != "bob" || body["Keyword"] != nil || body["From"] != nil {
+			t.Errorf("the second search sends %v", body)
+		}
+	}
+}
+
+// A kept client would hold a hook for the rest of its life, so the only
+// hooks are the ones addHooks installs, which act on a request's context.
+func TestClientHooksAreInstalledOnlyByAddHooks(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		if file == "api.go" || strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		source, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(source, []byte("RequestHook(")) {
+			t.Errorf("%s installs a client hook; scope it to the request's context instead", file)
+		}
+	}
+}
+
+func TestServeDropsTheSessionAfterRevoke(t *testing.T) {
+	f := newFixture(t)
+	f.user("alice")
+	id := f.account("alice").deliver(t, "hello", "one", false)
+	session := loginAs(t, "alice")
+	kept := &sessionCache{}
+	defer kept.drop()
+	request := func(fields map[string]any) {
+		fields["version"], fields["session"] = ProtocolVersion, session
+		raw, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var reply map[string]any
+		if err := json.Unmarshal(kept.request(raw), &reply); err != nil {
+			t.Fatal(err)
+		}
+		result(t, reply)
+	}
+	request(map[string]any{"op": "message", "id": id})
+	if kept.session == nil || kept.session.keys == nil {
+		t.Fatal("the session and its keys were not kept")
+	}
+	request(map[string]any{"op": "revoke"})
+	if kept.session != nil {
+		t.Fatal("the session outlived its revoke")
 	}
 }
