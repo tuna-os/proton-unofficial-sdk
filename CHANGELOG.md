@@ -6,6 +6,14 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `proton-helper` (and `Serve`) has a serve mode: after a first line
+  `{"version":1,"op":"serve"}` it answers one request per stdin line until
+  stdin closes, and reuses the resumed session and its unlocked keys for up
+  to 10 minutes, so that only the first request pays for the resume. One-shot
+  runs are unchanged.
+
 ### Changed
 
 - `send` and `save_draft`: an attachment `cid` that is empty, is over 998

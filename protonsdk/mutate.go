@@ -89,7 +89,7 @@ func markReadOp(ctx context.Context, raw []byte) envelope {
 	if !params.Session.usable() {
 		return failure("session_invalid")
 	}
-	session := resume(*params.Session)
+	session := resumeFor(ctx, *params.Session)
 	defer session.close()
 	isRead := *params.IsRead
 	return session.batch(ctx, params.IDs, func(ctx context.Context, ids ...string) error {
@@ -114,7 +114,7 @@ func moveOp(ctx context.Context, raw []byte) envelope {
 	if !params.Session.usable() {
 		return failure("session_invalid")
 	}
-	session := resume(*params.Session)
+	session := resumeFor(ctx, *params.Session)
 	defer session.close()
 	if code := session.checkDestination(ctx, params.Destination); code != "" {
 		return session.fail(code)
@@ -139,7 +139,7 @@ func starOp(ctx context.Context, raw []byte) envelope {
 	if !params.Session.usable() {
 		return failure("session_invalid")
 	}
-	session := resume(*params.Session)
+	session := resumeFor(ctx, *params.Session)
 	defer session.close()
 	isStarred := *params.IsStarred
 	return session.batch(ctx, params.IDs, func(ctx context.Context, ids ...string) error {
@@ -163,7 +163,7 @@ func deleteOp(ctx context.Context, raw []byte) envelope {
 	if !params.Session.usable() {
 		return failure("session_invalid")
 	}
-	session := resume(*params.Session)
+	session := resumeFor(ctx, *params.Session)
 	defer session.close()
 	return session.batch(ctx, params.IDs, session.client.DeleteMessage)
 }
@@ -184,7 +184,7 @@ func labelOp(ctx context.Context, raw []byte) envelope {
 	if !params.Session.usable() {
 		return failure("session_invalid")
 	}
-	session := resume(*params.Session)
+	session := resumeFor(ctx, *params.Session)
 	defer session.close()
 	if code := session.checkLabel(ctx, params.Label); code != "" {
 		return session.fail(code)
@@ -217,7 +217,7 @@ func emptyFolderOp(ctx context.Context, raw []byte) envelope {
 	if !params.Session.usable() {
 		return failure("session_invalid")
 	}
-	session := resume(*params.Session)
+	session := resumeFor(ctx, *params.Session)
 	defer session.close()
 	return session.emptyFolder(ctx, params.Folder)
 }

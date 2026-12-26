@@ -109,7 +109,7 @@ func sendOp(ctx context.Context, raw []byte) envelope {
 	if !params.Session.usable() {
 		return failure("session_invalid")
 	}
-	session := resume(*params.Session)
+	session := resumeFor(ctx, *params.Session)
 	defer session.close()
 	return session.send(ctx, params, recipients, externalID, staged, thread)
 }

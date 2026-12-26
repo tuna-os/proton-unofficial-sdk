@@ -72,7 +72,7 @@ func searchOp(ctx context.Context, raw []byte) envelope {
 	if !validID(query.folder) {
 		return failure("invalid_id")
 	}
-	session := resume(*params.Session)
+	session := resumeFor(ctx, *params.Session)
 	defer session.close()
 	return session.search(ctx, query, *params.Limit, cursor)
 }
