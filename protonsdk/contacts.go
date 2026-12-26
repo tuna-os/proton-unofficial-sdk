@@ -76,7 +76,7 @@ func contactsSyncOp(ctx context.Context, raw []byte) envelope {
 			return failure("invalid_page")
 		}
 	}
-	session := resume(*params.Session)
+	session := resumeFor(ctx, *params.Session)
 	defer session.close()
 	if params.Since != nil {
 		return session.contactChanges(ctx, *params.Since)
@@ -412,7 +412,7 @@ func contactSaveOp(ctx context.Context, raw []byte) envelope {
 	if err != nil {
 		return failure("invalid_contact")
 	}
-	session := resume(*params.Session)
+	session := resumeFor(ctx, *params.Session)
 	defer session.close()
 	return session.saveContact(ctx, params.ID, sent, version)
 }
@@ -501,7 +501,7 @@ func contactDeleteOp(ctx context.Context, raw []byte) envelope {
 	if code := checkBatch(params.IDs); code != "" {
 		return failure(code)
 	}
-	session := resume(*params.Session)
+	session := resumeFor(ctx, *params.Session)
 	defer session.close()
 	return session.batch(ctx, params.IDs, session.deleteContacts)
 }

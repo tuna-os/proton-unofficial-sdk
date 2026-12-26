@@ -72,6 +72,10 @@ type apiSession struct {
 	mu       sync.Mutex
 	payload  sessionPayload
 	deauthed bool
+	// kept marks a session serve mode holds on to; keys is its unlocked
+	// keyrings, once an operation needed them.
+	kept bool
+	keys *unlocked
 }
 
 func resume(payload sessionPayload) *apiSession {
@@ -105,7 +109,11 @@ func attach(manager *proton.Manager, client *proton.Client, payload sessionPaylo
 	return session
 }
 
+// close ends an operation's session; a kept one stays open for the next.
 func (s *apiSession) close() {
+	if s.kept {
+		return
+	}
 	s.client.Close()
 	s.manager.Close()
 }
@@ -219,6 +227,9 @@ func validID(id string) bool {
 // the stored session is unusable: session_invalid, and the account must sign
 // in again.
 func (s *apiSession) keyrings(ctx context.Context) (unlocked, string) {
+	if s.kept && s.keys != nil {
+		return *s.keys, ""
+	}
 	keyPass, err := base64.StdEncoding.DecodeString(s.payload.KeyPass)
 	if err != nil || len(keyPass) == 0 {
 		return unlocked{}, "session_invalid"
@@ -235,7 +246,8 @@ func (s *apiSession) keyrings(ctx context.Context) (unlocked, string) {
 	if err != nil {
 		return unlocked{}, "session_invalid"
 	}
-	return unlocked{addresses: addresses, userKR: userKR, addrKRs: addrKRs}, ""
+	s.keys = &unlocked{addresses: addresses, userKR: userKR, addrKRs: addrKRs}
+	return *s.keys, ""
 }
 
 // unlocked is the account's addresses with their unlocked keyrings.

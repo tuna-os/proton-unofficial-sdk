@@ -72,7 +72,7 @@ func syncOp(ctx context.Context, raw []byte) envelope {
 			return failure("invalid_id")
 		}
 	}
-	session := resume(*params.Session)
+	session := resumeFor(ctx, *params.Session)
 	defer session.close()
 	return session.sync(ctx, target, limit, offset, params.Cursor, params.Since)
 }

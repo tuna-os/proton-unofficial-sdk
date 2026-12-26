@@ -88,7 +88,7 @@ func createFolderOp(ctx context.Context, raw []byte) envelope {
 	if !params.Session.usable() {
 		return failure("session_invalid")
 	}
-	session := resume(*params.Session)
+	session := resumeFor(ctx, *params.Session)
 	defer session.close()
 	if parent != "" {
 		if _, code := session.userLabel(ctx, parent); code != "" {
@@ -119,7 +119,7 @@ func renameFolderOp(ctx context.Context, raw []byte) envelope {
 	if !params.Session.usable() {
 		return failure("session_invalid")
 	}
-	session := resume(*params.Session)
+	session := resumeFor(ctx, *params.Session)
 	defer session.close()
 	label, code := session.userLabel(ctx, params.ID)
 	if code != "" {
@@ -144,7 +144,7 @@ func deleteFolderOp(ctx context.Context, raw []byte) envelope {
 	if !params.Session.usable() {
 		return failure("session_invalid")
 	}
-	session := resume(*params.Session)
+	session := resumeFor(ctx, *params.Session)
 	defer session.close()
 	label, code := session.userLabel(ctx, params.ID)
 	if code != "" {

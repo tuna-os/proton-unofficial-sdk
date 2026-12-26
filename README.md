@@ -76,8 +76,10 @@ changes.
   Bridge and Proton's web client make them (`sendprefs.go` is a port of
   Bridge's per-recipient encryption table; the split of a contact into
   cards and the parts of a calendar event follow the web client).
-- **Plaintext stays in memory.** The library writes nothing to disk and
-  keeps no state between requests; decrypted mail exists only in the reply.
+- **Plaintext stays in memory.** The library writes nothing to disk;
+  decrypted mail exists only in the reply. It keeps no state between
+  requests, except in [serve mode](#serve-mode), which holds one session and
+  its unlocked keys in memory.
 - **The session is the secret.** It carries the tokens and the
   bcrypt-salted mailbox passphrase (never the password). Callers store it
   encrypted — a keyring on the desktop, the Android Keystore on Android —
@@ -105,7 +107,8 @@ reply := protonsdk.Request(`{"version":1,"op":"login","email":"…","password":"
 
 `Request(string) string` and `RequestBytes([]byte) []byte` run one request
 under the 90-second budget and return its envelope (no trailing newline);
-`Serve(io.Reader, io.Writer)` is the helper's framing. All three are safe
+`Serve(io.Reader, io.Writer)` is the helper's framing, [serve
+mode](#serve-mode) included. All three are safe
 for concurrent use, but two requests carrying the same session race on its
 refresh token: run one account's requests one at a time, each with the
 session the previous reply returned. The package silences logrus
@@ -119,7 +122,8 @@ echo '{"version":2,"op":"login"}' | ./proton-helper
 # {"version":1,"error":{"code":"unsupported_version"}}
 ```
 
-One request on stdin up to EOF, one reply line on stdout, exit 0 always.
+One request on stdin up to EOF, one reply line on stdout, exit 0 always;
+or many of them in [serve mode](#serve-mode).
 Installed or linked as `hylki-proton`, the same binary is the helper Hylki
 runs for Proton accounts; it behaves identically under either name.
 A caller should allow a few seconds over the 90-second budget for startup
@@ -208,6 +212,35 @@ the native library.
   codes below.
 - The client identifies as `x-pm-appversion: Other`, the API's third-party
   slot, never as an official client.
+
+### Serve mode
+
+A one-shot run resumes the session every time: it fetches the user and the
+addresses and unlocks the keys again. Serve mode answers many requests on one
+run and does that once.
+
+```
+→ {"version":1,"op":"serve"}
+← {"version":1,"result":{"serving":true}}
+→ {"version":1,"op":"sync","session":{…},"limit":50}
+← {"version":1,"result":{…}}
+```
+
+- The first stdin line is the serve request, newline-terminated. It may carry
+  a `session`, which is not used. stdin stays open. Without the newline, or
+  with any other field, it is not a handshake but a one-shot request.
+- Each following line is one request, exactly as a one-shot run reads it
+  (so it must not contain a newline), and gets one reply line, in order. A
+  blank line is a request too (`invalid_request`). Each has its own 90-second
+  budget and the 32 MiB cap. Closing stdin ends the process.
+- The resumed session is reused for requests that carry it as the previous
+  reply returned it, for at most 10 minutes after it was resumed. It is
+  forgotten after any failed request, after `revoke`, and when a request
+  carries a different session; one is held at a time. A change made to the
+  account elsewhere (a new address, a changed password) may therefore be
+  seen up to 10 minutes late.
+- Rotation is as below: persist the `session` of every reply and send it
+  with the next request.
 
 ## Sessions and token rotation
 

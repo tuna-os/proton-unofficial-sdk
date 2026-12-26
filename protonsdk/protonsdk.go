@@ -9,7 +9,8 @@
 // {"version":1,"result":{...}} or {"version":1,"error":{"code":"..."}}.
 // Request takes and returns strings so gomobile can bind it for Android;
 // RequestBytes avoids the string copies for Go callers; Serve is the
-// stdin/stdout framing the proton-helper binary uses. The contract is
+// stdin/stdout framing the proton-helper binary uses, one request per run or,
+// in serve mode, one per line. The contract is
 // documented in the repository's README.
 //
 // Nothing is logged anywhere: requests carry passwords and session
@@ -115,17 +116,6 @@ func RequestBytes(request []byte) []byte {
 	ctx, cancel := context.WithTimeout(context.Background(), operationTimeout)
 	defer cancel()
 	return encode(dispatch(ctx, bytes.TrimSpace(request)))
-}
-
-// Serve is the helper's framing: one request read from stdin up to EOF, one
-// reply line written to stdout.
-func Serve(stdin io.Reader, stdout io.Writer) {
-	input, err := io.ReadAll(io.LimitReader(stdin, MaxRequestBytes+1))
-	if err != nil {
-		write(stdout, failure("invalid_request"))
-		return
-	}
-	stdout.Write(append(RequestBytes(input), '\n'))
 }
 
 var silence sync.Once

@@ -27,7 +27,7 @@ func messageOp(ctx context.Context, raw []byte) envelope {
 	if !params.Session.usable() {
 		return failure("session_invalid")
 	}
-	session := resume(*params.Session)
+	session := resumeFor(ctx, *params.Session)
 	defer session.close()
 	return session.message(ctx, params.ID)
 }

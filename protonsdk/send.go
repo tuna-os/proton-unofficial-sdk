@@ -109,7 +109,7 @@ func sendOp(ctx context.Context, raw []byte) envelope {
 	if !params.Session.usable() {
 		return failure("session_invalid")
 	}
-	session := resume(*params.Session)
+	session := resumeFor(ctx, *params.Session)
 	defer session.close()
 	return session.send(ctx, params, recipients, externalID, staged, thread)
 }
@@ -324,13 +324,14 @@ type draftContent struct {
 // to create the draft is classified by createFailure; once the draft
 // exists, any failure discards it again, so nothing half-written is left.
 func (s *apiSession) writeDraft(ctx context.Context, addrKR *crypto.KeyRing, sender proton.Address, content draftContent, parentID string, action proton.CreateDraftAction, staged []stagedAttachment, createFailure func(error) string) (proton.Message, map[string]*crypto.SessionKey, string) {
+	createCtx := ctx
 	if len(content.replyTos) > 0 {
 		replyTos := fromMail(content.replyTos)
-		s.client.AddPreRequestHook(func(_ *resty.Client, r *resty.Request) error {
+		createCtx = withEdit(ctx, func(r *resty.Request) error {
 			return withReplyTos(r, replyTos)
 		})
 	}
-	draft, err := s.client.CreateDraft(ctx, addrKR, proton.CreateDraftReq{
+	draft, err := s.client.CreateDraft(createCtx, addrKR, proton.CreateDraftReq{
 		Message: proton.DraftTemplate{
 			Subject:    content.subject,
 			Sender:     &mail.Address{Name: content.senderName, Address: sender.Email},
@@ -652,13 +653,13 @@ func packages(
 // draft is kept, and the caller must not retry automatically.
 func (s *apiSession) submit(ctx context.Context, draftID string, request proton.SendDraftReq) (proton.Message, string) {
 	attempts := 0
-	s.client.AddPreRequestHook(func(_ *resty.Client, r *resty.Request) error {
+	counted := withEdit(ctx, func(r *resty.Request) error {
 		if r.Method == http.MethodPost && r.URL == sendPathPrefix+draftID {
 			attempts++
 		}
 		return nil
 	})
-	sent, err := s.client.SendDraft(ctx, draftID, request)
+	sent, err := s.client.SendDraft(counted, draftID, request)
 	if err == nil {
 		return sent, ""
 	}
