@@ -6,6 +6,8 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-26
+
 ### Added
 
 - `proton-helper` (and `Serve`) has a serve mode: after a first line
@@ -13,23 +15,6 @@ All notable changes to this project are listed here. The format follows
   stdin closes, and reuses the resumed session and its unlocked keys for up
   to 10 minutes, so that only the first request pays for the resume. One-shot
   runs are unchanged.
-
-### Changed
-
-- `send` and `save_draft`: an attachment `cid` that is empty, is over 998
-  bytes, has only one of its angle brackets, or has spaces, brackets, control
-  or non-ASCII characters inside, is refused (`attachment_failed`). It used to
-  be written into a malformed `Content-ID` header, or cleaned up or dropped
-  silently. Use `null` for no `cid`.
-
-- `send`: when the recipient's contact card has a key, a sending setting or an
-  address that cannot be read, or does not name the recipient's address, the
-  send is refused with the new code `contact_unreadable`
-  (`ProtonErrorCode.CONTACT_UNREADABLE`). Such lines were skipped, or gave
-  `send_failed` or `helper_failed`.
-
-### Added
-
 - `contacts_sync`: every contact as one decrypted vCard with the result of
   its signature check, then changes from the event log (#119). Property
   lines are the cards' own, and `unverified_vcard` has those nobody signed.
@@ -48,6 +33,20 @@ All notable changes to this project are listed here. The format follows
   what `watch` emits is unchanged.
 - Opt-in live test (`-tags live`), `cmd/proton-live-login` and
   `docs/live-testing.md` for verifying against a real account by hand.
+
+### Changed
+
+- `send` and `save_draft`: an attachment `cid` that is empty, is over 998
+  bytes, has only one of its angle brackets, or has spaces, brackets, control
+  or non-ASCII characters inside, is refused (`attachment_failed`). It used to
+  be written into a malformed `Content-ID` header, or cleaned up or dropped
+  silently. Use `null` for no `cid`.
+
+- `send`: when the recipient's contact card has a key, a sending setting or an
+  address that cannot be read, or does not name the recipient's address, the
+  send is refused with the new code `contact_unreadable`
+  (`ProtonErrorCode.CONTACT_UNREADABLE`). Such lines were skipped, or gave
+  `send_failed` or `helper_failed`.
 
 ### Fixed
 
