@@ -54,7 +54,28 @@ TARGETS=(
 # If a survivor is ever written off, list it here by file and line with the
 # reason.
 
+if (($# > 1)); then
+  echo "usage: scripts/mutation.sh [file.go]" >&2
+  exit 2
+fi
 only="${1:-}"
+if (($# == 1)); then
+  known=()
+  for target in "${TARGETS[@]}"; do
+    known+=("${target%%|*}")
+  done
+  found=0
+  for file in "${known[@]}"; do
+    [[ "$file" == "$only" ]] && found=1
+  done
+  if ((!found)); then
+    echo "unknown target '$only'; targets: ${known[*]}" >&2
+    exit 2
+  fi
+fi
+
+out=""
+trap '[[ -z "$out" ]] || rm -f "$out"' EXIT
 status=0
 for target in "${TARGETS[@]}"; do
   file="${target%%|*}"

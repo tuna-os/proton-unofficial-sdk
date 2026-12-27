@@ -1049,7 +1049,8 @@ Mutation testing of the decision logic (`joinParts` and
 (it needs `jq`). It exits non-zero when, in one of the files, fewer than 85%
 of the mutants the tests reach are killed (exactly 85% passes), when any
 mutant times out, or when gremlins fails. It takes about 6 minutes and is not
-part of CI. `scripts/mutation.sh ical.go` runs one file.
+part of CI. `scripts/mutation.sh ical.go` runs one file. An unknown file name or
+extra arguments exit 2 without running anything.
 
 CI first checks that `vendor/` is exactly what `go mod vendor` builds from
 `go.mod` and `go.sum`, because `-mod=vendor` compares only
