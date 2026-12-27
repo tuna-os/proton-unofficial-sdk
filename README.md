@@ -1045,9 +1045,10 @@ go build -mod=vendor -trimpath -o proton-helper ./cmd/proton-helper
 Mutation testing of the decision logic (`joinParts` and
 `openCalendarEvent` in `ical.go`, `sendPrefsBuilder` in `sendprefs.go`,
 `signatureCheck`, `verifyText` and `canonicalAddress` in `signature.go`) is
-`scripts/mutation.sh`. It runs the gremlins version `go.mod` pins, offline,
-and exits non-zero when fewer than 85% of the mutants the tests reach are
-killed in one of the files. It takes about 8 minutes on two cores and is not
+`scripts/mutation.sh`. It runs the gremlins version `go.mod` pins, offline
+(it needs `jq`). It exits non-zero when, in one of the files, fewer than 85%
+of the mutants the tests reach are killed (exactly 85% passes), when any
+mutant times out, or when gremlins fails. It takes about 6 minutes and is not
 part of CI. `scripts/mutation.sh ical.go` runs one file.
 
 CI first checks that `vendor/` is exactly what `go mod vendor` builds from

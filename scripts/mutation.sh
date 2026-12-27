@@ -6,11 +6,17 @@
 #   scripts/mutation.sh ical.go      one target
 #
 # Each target is mutated on its own and only the tests that reach it run, to
-# keep the whole run under about 15 minutes on two cores. gremlins mutates
-# conditions, comparison boundaries, arithmetic, increments and signs, runs
-# the tests per mutant and calls a mutant killed when they fail. A target
-# fails when fewer than THRESHOLD percent of the mutants the tests reach are
-# killed.
+# keep the whole run under about 15 minutes. gremlins mutates conditions,
+# comparison boundaries, arithmetic, increments and signs, runs the tests per
+# mutant and calls a mutant killed when they fail.
+#
+# gremlins' exit status is not the gate: its efficacy figure leaves out timed
+# out mutants, and it fails a run that kills exactly the threshold. The script
+# reads gremlins' JSON output instead and fails a target when
+#   - any mutant timed out (its fate is unknown), or
+#   - fewer than THRESHOLD percent of the mutants the tests reach, that is
+#     killed / (killed + lived), are killed. Exactly THRESHOLD passes.
+# It also fails when gremlins itself fails (for example on a build error).
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -23,7 +29,11 @@ THRESHOLD=85
 # The coverage run of a few fast tests lasts well under a second, so the
 # factor is high enough for go to build the mutated package.
 TIMEOUT_COEFFICIENT=100
-WORKERS=2
+# One worker: with two, the builds of the mutants compete for the CPU and some
+# run into the timeout, which leaves them unverified.
+WORKERS=1
+
+command -v jq >/dev/null || { echo "mutation.sh needs jq" >&2; exit 2; }
 
 # file | tests (a go test -run regexp) | what it decides
 TARGETS=(
@@ -36,7 +46,7 @@ TARGETS=(
   'signature.go|SignatureCheck|VerifyText|CanonicalAddress|TrimLineEnds|ContactsSyncVerifiesCards|ContactsSyncOpensCards|CalendarSignatures'
 )
 
-# Last run (gremlins v0.6.0, two cores): every mutant the tests reach was
+# Last run (gremlins v0.6.0): every mutant the tests reach was
 # killed in all three files, so none had to be written off as equivalent.
 # gremlins reported four mutants as not covered and does not count them:
 # ical.go:22 (the maxEventBytes constant), ical.go:114 and 116 (case clauses
@@ -64,10 +74,38 @@ for target in "${TARGETS[@]}"; do
   done
 
   echo "== protonsdk/$file (tests: $tests)"
-  GOFLAGS="$GOFLAGS -count=1 -run=$tests" go run github.com/go-gremlins/gremlins/cmd/gremlins unleash \
+  out="$(mktemp)"
+  if ! GOFLAGS="$GOFLAGS -count=1 -run=$tests" go run github.com/go-gremlins/gremlins/cmd/gremlins unleash \
     --workers "$WORKERS" \
     --timeout-coefficient "$TIMEOUT_COEFFICIENT" \
-    --threshold-efficacy "$THRESHOLD" \
-    "${exclude[@]}" ./protonsdk || status=1
+    --output "$out" \
+    "${exclude[@]}" ./protonsdk; then
+    echo "FAIL: gremlins failed on $file" >&2
+    status=1
+    rm -f "$out"
+    continue
+  fi
+
+  # Count by status over the mutants gremlins listed for this file.
+  count() { jq --arg s "$1" '[.files[].mutations[] | select(.status == $s)] | length' "$out"; }
+  killed="$(count KILLED)"
+  lived="$(count LIVED)"
+  timedout="$(count 'TIMED OUT')"
+  notcovered="$(count 'NOT COVERED')"
+  reached=$((killed + lived))
+  echo "$file: killed $killed, lived $lived, timed out $timedout, not covered $notcovered (threshold ${THRESHOLD}%)"
+  if ((lived > 0)); then
+    jq -r '.files[].mutations[] | select(.status == "LIVED") | "  lived: \(.type) at line \(.line)"' "$out"
+  fi
+  if ((timedout > 0)); then
+    jq -r '.files[].mutations[] | select(.status == "TIMED OUT") | "  timed out: \(.type) at line \(.line)"' "$out"
+    echo "FAIL: $file has $timedout timed out mutants" >&2
+    status=1
+  fi
+  if ((reached == 0 || killed * 100 < THRESHOLD * reached)); then
+    echo "FAIL: $file kills $killed of $reached reachable mutants, below ${THRESHOLD}%" >&2
+    status=1
+  fi
+  rm -f "$out"
 done
 exit "$status"
