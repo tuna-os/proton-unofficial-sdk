@@ -554,3 +554,61 @@ func TestAnInviteesDeletionsJoinTheOrganizers(t *testing.T) {
 		t.Fatalf("joined = %q, want %q", got, want)
 	}
 }
+
+// An event's content is limited to maxEventBytes: the limit itself is still
+// read, one byte more is refused and the code says why.
+func TestCalendarEventSizeLimitIsExact(t *testing.T) {
+	d, session := newDiaryFor(t)
+	build := func(id string, size int) {
+		const head = "X-PAD:"
+		text := vevent("UID:"+id, "DTSTART:20261224T190000Z", head)
+		pad := strings.Repeat("a", size-len(text))
+		event := d.add(id, id, 0, "x")
+		event["SharedEvents"] = []any{map[string]any{"Type": 0, "Data": strings.Replace(text, head, head+pad, 1), "Author": ""}}
+	}
+	build("atlimit", maxEventBytes)
+	build("overlimit", maxEventBytes+1)
+	rows := rowsByID(t, listEvents(t, session, nil)["events"])
+	if row := rows["atlimit"]; row["code"] != nil || row["ical"] == nil {
+		t.Errorf("an event of exactly %d bytes = code %v, ical present: %v", maxEventBytes, row["code"], row["ical"] != nil)
+	}
+	if row := rows["overlimit"]; row["code"] != "event_too_large" || row["ical"] != nil {
+		t.Errorf("an event of %d bytes = code %v, ical present: %v", maxEventBytes+1, row["code"], row["ical"] != nil)
+	}
+}
+
+// An event without a start is content_invalid, unless a part already said
+// what is wrong with it.
+func TestCalendarEventWithoutStartSaysWhy(t *testing.T) {
+	d, session := newDiaryFor(t)
+	email, ring := d.account.address.Email, d.account.addrKR
+	startless := d.add("startless", "startless", 0, "x")
+	startless["SharedEvents"] = []any{d.part(ring, email, "UID:startless", "SUMMARY:No start")}
+	stranger := newRing(t, "mallory@example.org")
+	packet, parts := d.sealedParts(stranger, ring, email, vevent("UID:locked", "SUMMARY:Secret"))
+	locked := d.add("locked", "locked", 0, "x")
+	locked["SharedKeyPacket"] = packet
+	locked["SharedEvents"] = []any{parts[0]}
+	rows := rowsByID(t, listEvents(t, session, nil)["events"])
+	if row := rows["startless"]; row["code"] != "content_invalid" || row["ical"] != nil {
+		t.Errorf("startless = %v", row)
+	}
+	if row := rows["locked"]; row["code"] != "decryption_failed" || row["ical"] != nil {
+		t.Errorf("locked = %v", row)
+	}
+}
+
+// An event carries at most 20 reminders of the calendar's own.
+func TestCalendarEventReminderCountIsCapped(t *testing.T) {
+	d, session := newDiaryFor(t)
+	event := d.add("many", "many", 0, "x", "DTSTART:20261224T190000Z")
+	var reminders []any
+	for i := range 25 {
+		reminders = append(reminders, map[string]any{"Type": 1, "Trigger": fmt.Sprintf("-PT%dM", i+1)})
+	}
+	event["Notifications"] = reminders
+	row := rowsByID(t, listEvents(t, session, nil)["events"])["many"]
+	if got := strings.Count(row["ical"].(string), "BEGIN:VALARM"); got != 20 {
+		t.Errorf("an event with 25 reminders has %d", got)
+	}
+}
