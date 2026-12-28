@@ -291,6 +291,93 @@ func TestLive(t *testing.T) {
 		t.Logf("deleted=%v more=%v", r["deleted"], r["more"])
 	})
 
+	t.Run("contacts_sync", func(t *testing.T) {
+		c.t = t
+		r := c.must("contacts_sync", map[string]any{})
+		contactsEventID := str(r["event_id"])
+		t.Logf("contacts=%d total=%v next_cursor=%v", len(list(r["contacts"])), r["total"], r["next_cursor"])
+		if contactsEventID != "" {
+			cr := c.must("contacts_sync", map[string]any{"since": contactsEventID})
+			ch, _ := cr["changes"].(map[string]any)
+			t.Logf("since: refresh=%v more=%v updated=%d deleted=%d",
+				ch["refresh"], ch["more"], len(list(ch["updated"])), len(list(ch["deleted"])))
+		}
+	})
+
+	var contactID string
+	t.Run("contact_save", func(t *testing.T) {
+		c.t = t
+		vcard := fmt.Sprintf("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:live-test-%s\r\nEMAIL:live-test-%s@example.invalid\r\nEND:VCARD", suffix, suffix)
+		r := c.must("contact_save", map[string]any{"vcard": vcard})
+		contact, _ := r["contact"].(map[string]any)
+		contactID = str(contact["id"])
+		if contactID == "" {
+			t.Fatal("no contact id")
+		}
+		savedVCard := str(contact["vcard"])
+		if savedVCard == "" {
+			t.Fatal("no contact vcard")
+		}
+		updatedVCard := strings.Replace(savedVCard, "FN:live-test-"+suffix, "FN:live-test-updated-"+suffix, 1)
+		updated := c.must("contact_save", map[string]any{"id": contactID, "vcard": updatedVCard})
+		updatedContact, _ := updated["contact"].(map[string]any)
+		t.Logf("created signature=%v updated signature=%v", contact["signature"], updatedContact["signature"])
+	})
+	t.Cleanup(func() {
+		c.t = t
+		if contactID != "" {
+			c.call("contact_delete", map[string]any{"ids": []string{contactID}})
+		}
+	})
+	t.Run("contact_delete", func(t *testing.T) {
+		c.t = t
+		if contactID == "" {
+			t.Skip("no contact created")
+		}
+		outcomesOK(t, c.must("contact_delete", map[string]any{"ids": []string{contactID}}))
+		contactID = ""
+	})
+
+	var calendarID string
+	t.Run("calendars", func(t *testing.T) {
+		c.t = t
+		r := c.must("calendars", map[string]any{})
+		cals := list(r["calendars"])
+		var summary []string
+		for _, raw := range cals {
+			cal, _ := raw.(map[string]any)
+			avail, _ := cal["is_available"].(bool)
+			summary = append(summary, fmt.Sprintf("%s(available=%v)", str(cal["kind"]), avail))
+			if avail && calendarID == "" {
+				calendarID = str(cal["id"])
+			}
+		}
+		t.Logf("calendars=%d [%s]", len(cals), strings.Join(summary, ", "))
+	})
+
+	t.Run("calendar_events", func(t *testing.T) {
+		c.t = t
+		if calendarID == "" {
+			t.Skip("no available calendar")
+		}
+		r := c.must("calendar_events", map[string]any{
+			"calendar": calendarID,
+			"start_ms": now.AddDate(0, 0, -30).UnixMilli(),
+			"end_ms":   now.AddDate(0, 0, 30).UnixMilli(),
+		})
+		calEventID := str(r["event_id"])
+		t.Logf("events=%d next_cursor=%v", len(list(r["events"])), r["next_cursor"])
+		if calEventID != "" {
+			cr := c.must("calendar_events", map[string]any{
+				"calendar": calendarID,
+				"since":    calEventID,
+			})
+			ch, _ := cr["changes"].(map[string]any)
+			t.Logf("since: refresh=%v more=%v updated=%d deleted=%d",
+				ch["refresh"], ch["more"], len(list(ch["updated"])), len(list(ch["deleted"])))
+		}
+	})
+
 	t.Run("login", func(t *testing.T) {
 		t.Skip("login needs the password and meets the CAPTCHA; use cmd/proton-live-login (" + runbook + ")")
 	})

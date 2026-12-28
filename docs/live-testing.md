@@ -46,7 +46,7 @@ PROTON_LIVE_SESSION=$PWD/session.json go test -tags live -run Live ./protonsdk -
 
 The test resumes the saved session, so it never signs in. Proton rotates the
 refresh token during use; the test writes each rotated session back to the
-file. Mutating subtests only touch a draft, label and folder they create
+file. Mutating subtests only touch a draft, label, folder and contact they create
 (named `live-test-…`) and remove them afterwards; `send` deletes its Sent
 copy. `login` cannot run this way: it is covered by step 2.
 
@@ -84,6 +84,11 @@ commit under test.
 | `create_folder`            |          |      |                |       |
 | `rename_folder`            |          |      |                |       |
 | `delete_folder`            |          |      |                |       |
+| `contacts_sync`            |          |      |                |       |
+| `contact_save`             |          |      |                |       |
+| `contact_delete`           |          |      |                |       |
+| `calendars`                |          |      |                |       |
+| `calendar_events`          |          |      |                |       |
 | `revoke`                   |          |      |                |       |
 
 ## Pre-verifying a dedicated CI account
