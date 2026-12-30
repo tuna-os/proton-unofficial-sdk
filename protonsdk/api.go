@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"sync"
 
 	proton "github.com/ProtonMail/go-proton-api"
@@ -65,6 +66,13 @@ func (r *responses) last() []byte {
 		return nil
 	}
 	return r.bodies[len(r.bodies)-1]
+}
+
+// all is every body, one for each request that succeeded.
+func (r *responses) all() [][]byte {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.bodies)
 }
 
 func watchResponses(ctx context.Context) (context.Context, *responses) {
