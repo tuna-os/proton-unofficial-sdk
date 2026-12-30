@@ -6,6 +6,13 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `mark_read` and `delete` report `request_failed` for a message the server
+  refused inside a successful reply, instead of reporting it applied.
+  `save_draft` no longer says `replaced` for a draft that was kept, and
+  `empty_folder` does not count a refused message as deleted (#141).
+
 ## [0.1.7] - 2026-12-26
 
 ### Added

@@ -508,6 +508,14 @@ func contactDeleteOp(ctx context.Context, raw []byte) envelope {
 
 var errRefusedItem = errors.New("the server refused an item of a batch")
 
+// itemReplies is how a batch endpoint answers for each id.
+type itemReplies struct {
+	Responses []struct {
+		ID       string
+		Response struct{ Code proton.Code }
+	}
+}
+
 // deleteContacts deletes ids. The API answers for each id inside a
 // successful reply, which the library does not look at. An id the reply does
 // not answer for is not known to be deleted.
@@ -516,12 +524,7 @@ func (s *apiSession) deleteContacts(ctx context.Context, ids ...string) error {
 	if err := s.client.DeleteContacts(ctx, proton.DeleteContactsReq{IDs: ids}); err != nil {
 		return err
 	}
-	var reply struct {
-		Responses []struct {
-			ID       string
-			Response struct{ Code proton.Code }
-		}
-	}
+	var reply itemReplies
 	if json.Unmarshal(seen.last(), &reply) != nil {
 		return errUnexpectedReply
 	}

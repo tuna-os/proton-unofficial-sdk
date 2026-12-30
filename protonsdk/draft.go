@@ -117,5 +117,5 @@ func (s *apiSession) deleteDraft(ctx context.Context, id string) bool {
 	if err != nil || len(metas) != 1 || metas[0].ID != id || !metas[0].IsDraft() {
 		return false
 	}
-	return s.client.DeleteMessage(ctx, id) == nil
+	return s.deleteMessages(ctx, id) == nil
 }

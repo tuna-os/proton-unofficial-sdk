@@ -2,6 +2,7 @@ package protonsdk
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"time"
@@ -94,9 +95,13 @@ func markReadOp(ctx context.Context, raw []byte) envelope {
 	isRead := *params.IsRead
 	return session.batch(ctx, params.IDs, func(ctx context.Context, ids ...string) error {
 		if isRead {
-			return session.client.MarkMessagesRead(ctx, ids...)
+			return refused(ctx, func(ctx context.Context) error {
+				return session.client.MarkMessagesRead(ctx, ids...)
+			})
 		}
-		return session.client.MarkMessagesUnread(ctx, ids...)
+		return refused(ctx, func(ctx context.Context) error {
+			return session.client.MarkMessagesUnread(ctx, ids...)
+		})
 	})
 }
 
@@ -165,7 +170,42 @@ func deleteOp(ctx context.Context, raw []byte) envelope {
 	}
 	session := resumeFor(ctx, *params.Session)
 	defer session.close()
-	return session.batch(ctx, params.IDs, session.client.DeleteMessage)
+	return session.batch(ctx, params.IDs, session.deleteMessages)
+}
+
+func (s *apiSession) deleteMessages(ctx context.Context, ids ...string) error {
+	return refused(ctx, func(ctx context.Context) error {
+		return s.client.DeleteMessage(ctx, ids...)
+	})
+}
+
+// refused runs a message mutation and fails it when a successful reply
+// refuses an id, which the library does not look at for these calls. A reply
+// with no body, or one that lists no ids, refuses none.
+func refused(ctx context.Context, mutate func(context.Context) error) error {
+	ctx, seen := watchResponses(ctx)
+	if err := mutate(ctx); err != nil {
+		return err
+	}
+	for _, body := range seen.all() {
+		if len(body) == 0 {
+			continue
+		}
+		var reply itemReplies
+		if json.Unmarshal(body, &reply) != nil {
+			return errUnexpectedReply
+		}
+		for _, item := range reply.Responses {
+			switch item.Response.Code {
+			case proton.SuccessCode:
+			case 0:
+				return errUnexpectedReply
+			default:
+				return errRefusedItem
+			}
+		}
+	}
+	return nil
 }
 
 // labelOp adds or removes a user label (a tag). Folders are `move`'s and
@@ -247,7 +287,7 @@ func (s *apiSession) emptyFolder(ctx context.Context, folder string) envelope {
 		if len(ids) == 0 {
 			return s.ok(map[string]any{"deleted": len(deleted), "more": false})
 		}
-		if err := s.client.DeleteMessage(ctx, ids...); err != nil {
+		if err := s.deleteMessages(ctx, ids...); err != nil {
 			return s.failErr(err)
 		}
 		for _, id := range ids {
