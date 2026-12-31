@@ -54,6 +54,11 @@ jobs:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # The check asks GitHub for the merged pull requests and their labels.
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -69,7 +74,7 @@ jobs:
         uses: actions/checkout@v7.0.1
         with:
           repository: tuna-os/gtk-office-suite
-          ref: b0bff11b87e0166f70fcdc1d56ae620f90258675
+          ref: c5ffc479983b078915b6ac277ca9d60d323642bd
           path: .release-check
           sparse-checkout: tools/release
           persist-credentials: false
@@ -79,6 +84,15 @@ jobs:
         # starts with `fix` and names an advisory (GO-2026-1234, GHSA-,
         # CVE-). The script ignores case, so the Go advisory id is matched
         # with its year: a bare `GO-` would also match `go-proton-api`.
+        # The merge commit of a pull request that has the `security` label,
+        # or that closed an issue with it, counts too, whatever its title.
+        # Path filter: only commits that change something outside `.github`,
+        # `docs` and `*.md` files count; the rest is not in a release build.
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           python3 .release-check/tools/release/check_unreleased_security_fixes.py \
-            --subject '^fix(\(security\)|.*(GO-[0-9]{4}|GHSA|CVE)-)'
+            --subject '^fix(\(security\)|.*(GO-[0-9]{4}|GHSA|CVE)-)' \
+            --github-label security \
+            --path . --path ':(exclude).github' --path ':(exclude)docs' \
+            --path ':(exclude)*.md'
