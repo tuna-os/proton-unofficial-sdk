@@ -3,6 +3,7 @@ package protonsdk
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -666,6 +667,22 @@ func TestMergeVCard(t *testing.T) {
 	made, err := mergeVCard(parse("FN:A"), nil)
 	if err != nil || len(valueOf(made, "UID")) < 30 {
 		t.Fatalf("made = %v, %v", made, err)
+	}
+}
+
+func TestMergeVCardNamesAContactAfterItsOrganisation(t *testing.T) {
+	for org, want := range map[string]string{
+		`Foo\;Bar Ltd;Sales`: `Foo\;Bar Ltd`,
+		`Acme\; Inc`:         `Acme\; Inc`,
+		`Acme;Sales`:         `Acme`,
+	} {
+		merged, err := mergeVCard([]contentLine{{name: "ORG", value: org}}, nil)
+		if got := valueOf(merged, "FN"); err != nil || got != want {
+			t.Errorf("FN of ORG %q = %q, %v, want %q", org, got, err, want)
+		}
+	}
+	if _, err := mergeVCard([]contentLine{{name: "ORG", value: ";Sales"}}, nil); !errors.Is(err, errNoIdentity) {
+		t.Errorf("ORG with an empty name: err = %v, want errNoIdentity", err)
 	}
 }
 

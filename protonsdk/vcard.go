@@ -460,8 +460,7 @@ func mergeVCard(sent, stored []contentLine) ([]contentLine, error) {
 			name = escapeValue(canonicalAddress(valueOf(out, "EMAIL")))
 		}
 		if name == "" {
-			name = valueOf(out, "ORG")
-			name, _, _ = strings.Cut(name, ";")
+			name = strings.TrimSpace(splitEscaped(valueOf(out, "ORG"), ';')[0])
 		}
 		if name == "" {
 			return nil, errNoIdentity
