@@ -14,12 +14,20 @@ var blockTags = map[string]bool{
 }
 
 // headTags are the elements HTML allows inside head. Any other start tag
-// ends the head, as it does in a browser: the end tag of head may be left
-// out, and a head that hid everything after it would empty the mail.
+// ends the head, as does text outside the hidden elements, as in a browser:
+// the end tag of head may be left out, and a head that hid everything after
+// it would empty the mail.
 var headTags = map[string]bool{
 	"base": true, "basefont": true, "bgsound": true, "link": true, "meta": true,
 	"noframes": true, "noscript": true, "script": true, "style": true,
 	"template": true, "title": true,
+}
+
+// hiddenTags are the elements whose content is never part of the message,
+// inside the head or outside it.
+var hiddenTags = map[string]bool{
+	"noframes": true, "script": true, "style": true, "template": true,
+	"title": true,
 }
 
 // htmlToText renders an HTML body as plain text for recipients whose
@@ -34,6 +42,9 @@ func htmlToText(body string) string {
 	var out strings.Builder
 	skip := 0
 	inHead := false
+	// noscript is hidden in the head only: in the body it is the fallback a
+	// reader without scripts is meant to see.
+	headNoscript := false
 	lineBreak := func() {
 		text := out.String()
 		if text != "" && !strings.HasSuffix(text, "\n") {
@@ -41,7 +52,7 @@ func htmlToText(body string) string {
 		}
 	}
 	for {
-		switch tokenizer.Next() {
+		switch token := tokenizer.Next(); token {
 		case html.ErrorToken:
 			return strings.TrimSpace(collapseBlankLines(out.String())) + "\n"
 		case html.StartTagToken, html.SelfClosingTagToken:
@@ -52,8 +63,15 @@ func htmlToText(body string) string {
 			} else if !headTags[tag] {
 				inHead = false
 			}
-			if tag == "script" || tag == "style" {
+			selfClosed := token == html.SelfClosingTagToken && tag != "script" && tag != "style"
+			if selfClosed {
+				// The tokenizer would otherwise read the rest of the mail
+				// as the content of a <title/>, and hide or garble it.
+				tokenizer.NextIsNotRawText()
+			} else if hiddenTags[tag] {
 				skip++
+			} else if tag == "noscript" && inHead {
+				headNoscript = true
 			}
 			if tag == "br" {
 				out.WriteString("\n")
@@ -66,18 +84,28 @@ func htmlToText(body string) string {
 			if tag == "head" {
 				inHead = false
 			}
-			if (tag == "script" || tag == "style") && skip > 0 {
+			if hiddenTags[tag] && skip > 0 {
 				skip--
+			}
+			if tag == "noscript" {
+				headNoscript = false
 			}
 			if blockTags[tag] {
 				lineBreak()
 			}
 		case html.TextToken:
-			if skip > 0 || inHead {
+			if skip > 0 || headNoscript {
 				continue
 			}
 			text := string(tokenizer.Text())
 			words := strings.Fields(text)
+			if inHead {
+				if len(words) == 0 {
+					continue
+				}
+				// As in a browser, text ends a head left unclosed.
+				inHead = false
+			}
 			if len(words) == 0 {
 				if text != "" {
 					out.WriteString(" ")

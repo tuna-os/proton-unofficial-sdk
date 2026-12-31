@@ -110,6 +110,13 @@ func TestHTMLToTextKeepsTheBodyAfterAnUnclosedHead(t *testing.T) {
 		{"opened twice, closed once", "<p>a</p><head><head></head><p>b</p>", "a\nb\n"},
 		{"closed head still hidden", "<head><title>t</title></head><p>a</p>", "a\n"},
 		{"title hidden in an unclosed head", "<head><title>hidden</title><p>shown</p>", "shown\n"},
+		{"text ends the head", "<html><head><meta charset=utf-8>Hello world</html>", "Hello world\n"},
+		{"text after a title", "<head><title>t</title>Hello <b>x</b>", "Hello x\n"},
+		{"text after a style", "<head><style>p{}</style>Hello there<br>bye", "Hello there\nbye\n"},
+		{"title outside head", "<html><title>News</title><p>Hi</p>", "Hi\n"},
+		{"whitespace between head elements", "<head>\n <title>t</title>\n <style>p{}</style>\n </head><p>a</p>", "a\n"},
+		{"other hidden elements in head", "<head><noscript><link href=x></noscript><noframes>f</noframes><template><p>t</p></template></head><p>a</p>", "a\n"},
+		{"self-closing title", "<svg><title/></svg><p>a</p>", "a\n"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
