@@ -718,6 +718,49 @@ func TestContactSaveRefusesWhatItCannotVouchFor(t *testing.T) {
 	}
 }
 
+// A refused contact was not saved; after a transport failure it may have been,
+// and the caller has to look for it before creating it again.
+func TestContactSaveClassifiesAFailedRequest(t *testing.T) {
+	f := newFixture(t)
+	f.user("alice")
+	session := loginAs(t, "alice")
+	own := f.account("alice").userKR
+	book := newAddressBook(f)
+	head := card("UID:u1", "FN:Ada")
+	book.add("good", signedCard(t, own, head))
+	var method, path string
+	var status int
+	f.setIntercept(func(w http.ResponseWriter, r *http.Request, _ func(http.ResponseWriter)) bool {
+		if r.Method == method && r.URL.Path == path {
+			writeJSON(w, status, map[string]any{"Code": 2500, "Error": "secret detail"})
+			return true
+		}
+		return book.serve(w, r)
+	})
+	for name, tc := range map[string]struct {
+		id           any
+		method, path string
+		status       int
+		want         string
+	}{
+		"refused create":      {nil, http.MethodPost, "/contacts/v4", http.StatusUnprocessableEntity, "contact_save_failed"},
+		"create server error": {nil, http.MethodPost, "/contacts/v4", http.StatusInternalServerError, "transport_failed"},
+		"refused update":      {"good", http.MethodPut, "/contacts/v4/good", http.StatusUnprocessableEntity, "contact_save_failed"},
+		"update server error": {"good", http.MethodPut, "/contacts/v4/good", http.StatusInternalServerError, "transport_failed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			method, path, status = tc.method, tc.path, tc.status
+			reply := saveContact(t, session, tc.id, head)
+			if code := errorCode(t, reply); code != tc.want || reply["error"].(map[string]any)["session"] == nil {
+				t.Fatalf("reply = %v, want %s with the session", reply, tc.want)
+			}
+			if raw, _ := json.Marshal(reply); strings.Contains(string(raw), "secret detail") {
+				t.Fatalf("server text leaked: %s", raw)
+			}
+		})
+	}
+}
+
 func TestContactDeleteReportsEachID(t *testing.T) {
 	f := newFixture(t)
 	f.user("alice")
