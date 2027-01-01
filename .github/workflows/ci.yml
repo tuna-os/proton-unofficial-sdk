@@ -135,7 +135,7 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - uses: gradle/actions/setup-gradle@v6.4.1
+      - uses: gradle/actions/setup-gradle@v6.5.0
         with:
           cache-disabled: ${{ startsWith(github.ref, 'refs/tags/') || inputs.release == true }} # zizmor: ignore[cache-poisoning]
 

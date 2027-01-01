@@ -23,7 +23,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/tools/cover"
@@ -38,7 +42,14 @@ import (
 // it took to generate the coverage report.
 type Result struct {
 	Profile Profile
-	Elapsed time.Duration
+	// PackageElapsed is each tested package's own test run time, keyed by
+	// import path: the test binary's run, which holds what go test's -timeout
+	// bounds and leaves out the build.
+	PackageElapsed map[string]time.Duration
+	Elapsed        time.Duration
+	// BaselineUnverified says why nothing shows the suite passed on this
+	// tree, empty when the coverage run or the profile's fingerprint does.
+	BaselineUnverified string
 }
 
 // Coverage is responsible for executing a Go test with coverage via the Run() method,
@@ -46,17 +57,102 @@ type Result struct {
 type Coverage struct {
 	cmdContext execContext
 	workDir    string
+	mapDir     string // workDir made absolute, for the test map
 	path       string
 	fileName   string
 	mod        gomodule.GoModule
 
 	buildTags       string
 	coverPkg        string
+	cacheDir        string
+	crossPackage    bool
 	integrationMode bool
+	packages        []string
+	withoutProfile  bool
+	// mapOnly, when mapScoped, is the import paths the test map is limited to.
+	mapOnly   map[string]bool
+	mapScoped bool
+	// mapWorkers is how many of a package's tests the test map runs at once.
+	mapWorkers int
+
+	// When profilePath is set, Run parses that pre-computed profile instead
+	// of gathering coverage itself, and reports profileElapsed as the test
+	// suite duration.
+	profilePath    string
+	profileElapsed string
+	// profileOut is where a green coverage run saves its profile, with a
+	// fingerprint of the tree, for a later --coverage-profile to reuse.
+	profileOut string
+	// root is the module root made absolute, for the fingerprint.
+	root string
+
+	// env is the toolchain's answer to go env, asked once per run.
+	env     *goEnvironment
+	envOnce sync.Once
+
+	// mapTargets are the packages whose tests the map runs, and depsIndex what
+	// one go list says of their test binaries, asked once per run.
+	mapTargets []string
+	depsIndex  map[string]listedDeps
+	depsOnce   sync.Once
 }
 
 // Option for the Coverage initialization.
 type Option func(c *Coverage) *Coverage
+
+// WithTestMapCacheDir stores the test map cache in dir instead of the user's
+// cache directory.
+func WithTestMapCacheDir(dir string) Option {
+	return func(c *Coverage) *Coverage {
+		c.cacheDir = dir
+
+		return c
+	}
+}
+
+// WithMapPackages limits the test map to these import paths. A package left
+// out is not mapped, so a mutant there would run its whole suite. None means
+// nothing is mapped.
+func WithMapPackages(importPaths ...string) Option {
+	return func(c *Coverage) *Coverage {
+		c.mapScoped = true
+		c.mapOnly = make(map[string]bool, len(importPaths))
+		for _, p := range importPaths {
+			c.mapOnly[p] = true
+		}
+
+		return c
+	}
+}
+
+// WithPackages gathers the coverage of these packages alone, without the
+// packages below them. Each is a directory relative to the module root.
+func WithPackages(dirs ...string) Option {
+	return func(c *Coverage) *Coverage {
+		c.packages = dirs
+
+		return c
+	}
+}
+
+// WithoutProfile makes Run prepare the module without running its tests, for
+// a caller that does not need to know what they cover.
+func WithoutProfile() Option {
+	return func(c *Coverage) *Coverage {
+		c.withoutProfile = true
+
+		return c
+	}
+}
+
+// WithMapWorkers sets how many tests the test map runs at once, at least 1.
+func WithMapWorkers(n int) Option {
+	return func(c *Coverage) *Coverage {
+		c.mapWorkers = max(n, 1)
+
+		return c
+	}
+}
 
 type execContext = func(name string, args ...string) *exec.Cmd
 
@@ -66,21 +162,52 @@ func New(workdir string, mod gomodule.GoModule, opts ...Option) *Coverage {
 	return NewWithCmd(exec.Command, workdir, mod, opts...)
 }
 
+// mapWorkersFrom reads --test-map-workers: 0 is half the CPUs, and the result is at
+// least 1. A test that fails or skips beside others is re-run alone, so running
+// tests side by side cannot change the map.
+func mapWorkersFrom(n int) int {
+	if n == 0 {
+		n = runtime.NumCPU() / 2
+	}
+
+	return max(n, 1)
+}
+
 // NewWithCmd instantiates a Coverage element given a custom execContext.
 func NewWithCmd(cmdContext execContext, workdir string, mod gomodule.GoModule, opts ...Option) *Coverage {
 	buildTags := configuration.Get[string](configuration.UnleashTagsKey)
 	coverPkg := configuration.Get[string](configuration.UnleashCoverPkgKey)
 	integrationMode := configuration.Get[bool](configuration.UnleashIntegrationMode)
+	crossPackage := configuration.Get[bool](configuration.UnleashCrossPackageKey)
+	profilePath := configuration.Get[string](configuration.UnleashCoverageProfileKey)
+	profileElapsed := configuration.Get[string](configuration.UnleashCoverageElapsedKey)
+	profileOut := configuration.Get[string](configuration.UnleashCoverageProfileOutKey)
+	root, _ := filepath.Abs(mod.Root)
+	mapWorkers := mapWorkersFrom(configuration.Get[int](configuration.UnleashTestMapWorkersKey))
+
+	// The test map's binaries run in their package directories, so the paths
+	// it hands them need an absolute work dir.
+	mapDir := workdir
+	if abs, err := filepath.Abs(workdir); err == nil {
+		mapDir = abs
+	}
 
 	c := &Coverage{
 		cmdContext:      cmdContext,
 		workDir:         workdir,
+		mapDir:          mapDir,
 		path:            "./...",
 		fileName:        "coverage",
 		mod:             mod,
 		buildTags:       buildTags,
 		coverPkg:        coverPkg,
+		crossPackage:    crossPackage,
 		integrationMode: integrationMode,
+		mapWorkers:      mapWorkers,
+		profilePath:     profilePath,
+		profileElapsed:  profileElapsed,
+		profileOut:      profileOut,
+		root:            root,
 	}
 	for _, opt := range opts {
 		c = opt(c)
@@ -95,12 +222,25 @@ func NewWithCmd(cmdContext execContext, workdir string, mod gomodule.GoModule, o
 // This is done to avoid that the download phase impacts the execution time which
 // is later used as timeout for the mutant testing execution.
 func (c *Coverage) Run() (Result, error) {
-	log.Infof("Gathering coverage... ")
+	if c.profilePath != "" {
+		return c.runFromProfile()
+	}
+	if c.profileOut != "" {
+		out, err := filepath.Abs(c.profileOut)
+		if err != nil {
+			return Result{}, fmt.Errorf("impossible to resolve the coverage profile output path: %w", err)
+		}
+		c.profileOut = out
+	}
 	_ = os.Chdir(c.mod.Root)
 	if err := c.downloadModules(); err != nil {
 		return Result{}, fmt.Errorf("impossible to download modules: %w", err)
 	}
-	elapsed, err := c.executeCoverage()
+	if c.withoutProfile {
+		return Result{BaselineUnverified: "--mutant skips the coverage run"}, nil
+	}
+	log.Infof("Gathering coverage... ")
+	elapsed, out, err := c.executeCoverage()
 	if err != nil {
 		return Result{}, fmt.Errorf("impossible to executeCoverage coverage: %w", err)
 	}
@@ -109,12 +249,168 @@ func (c *Coverage) Run() (Result, error) {
 	if err != nil {
 		return Result{}, fmt.Errorf("an error occurred while generating coverage profile: %w", err)
 	}
+	pkgElapsed, unread := packageElapsed(out)
+	if len(unread) > 0 {
+		log.Infof("%d package(s) ran tests, but their test time could not be read, so their mutants use the whole run's timeout: %s\n",
+			len(unread), strings.Join(unread, ", "))
+	}
+	if c.profileOut != "" {
+		if err := c.saveProfile(elapsed, pkgElapsed); err != nil {
+			return Result{}, fmt.Errorf("impossible to save the coverage profile: %w", err)
+		}
+	}
 
-	return Result{Profile: profile, Elapsed: elapsed}, nil
+	return Result{Profile: profile, PackageElapsed: pkgElapsed, Elapsed: elapsed}, nil
+}
+
+// okLine is go test's line for a package whose tests passed, and its run
+// time. go test can print a package with no tests without ending its line
+// (golang/go#84000), so the next package's line need not start one.
+var okLine = regexp.MustCompile("ok  \t([^\t\n]+)\t([^\t\n]*)")
+
+// noTestsLine is go test's line for a package with no tests: "[no test files]",
+// or under -cover the package's coverage, or nothing at all. Like okLine, it
+// may follow an unended line.
+var noTestsLine = regexp.MustCompile("\\?   \t([^\t\n]+)\t\\[no test files\\]|\t([^\t\n]+)\t\t")
+
+// coverageSuffix is the coverage go test copies onto a package's line from the
+// test binary's output, which a passing test can write to.
+var coverageSuffix = regexp.MustCompile("coverage:[^\n]*")
+
+// packageElapsed reads each package's test run time from go test's output, and
+// lists, sorted, the packages whose tests passed but whose time it could not
+// read. A package with no tests runs no test binary, so its time is zero.
+func packageElapsed(out []byte) (map[string]time.Duration, []string) {
+	out = coverageSuffix.ReplaceAll(out, nil)
+	elapsed := make(map[string]time.Duration)
+	for _, m := range noTestsLine.FindAllSubmatch(out, -1) {
+		elapsed[string(m[1])+string(m[2])] = 0
+	}
+	var unread []string
+	for _, m := range okLine.FindAllSubmatch(out, -1) {
+		pkg := string(m[1])
+		d, err := time.ParseDuration(string(m[2]))
+		if err != nil {
+			delete(elapsed, pkg)
+			unread = append(unread, pkg)
+
+			continue
+		}
+		// go test prints milliseconds, so 0.000s is a run under one: it ran
+		// a test binary, which a time of zero would deny.
+		elapsed[pkg] = max(d, time.Millisecond)
+	}
+	slices.Sort(unread)
+
+	return elapsed, unread
+}
+
+// runFromProfile parses a pre-computed coverage profile instead of gathering
+// one. Gathering coverage means running the whole test suite, which a caller
+// that has just run it themselves would be paying for twice.
+//
+// The elapsed time cannot be measured in this mode, so the caller must supply
+// the duration of the run that produced the profile: it is the baseline for
+// the per-mutant timeout, and guessing it low turns KILLED mutants into
+// spurious TIMED OUT ones.
+func (c *Coverage) runFromProfile() (Result, error) {
+	// Resolved before the chdir below, so a relative path is relative to the
+	// directory Gremlins was invoked from rather than the module root.
+	path, err := filepath.Abs(c.profilePath)
+	if err != nil {
+		return Result{}, fmt.Errorf("impossible to resolve the coverage profile path: %w", err)
+	}
+	saved, found, err := readFingerprint(path)
+	if err != nil {
+		return Result{}, err
+	}
+	elapsedFlag := c.profileElapsed
+	if elapsedFlag == "" {
+		elapsedFlag = saved.Elapsed
+	}
+	elapsed, err := time.ParseDuration(elapsedFlag)
+	if err != nil {
+		return Result{}, fmt.Errorf("coverage profile %q needs the duration of the test run that produced it: %w",
+			c.profilePath, err)
+	}
+	if elapsed <= 0 {
+		return Result{}, fmt.Errorf("coverage profile %q needs a positive duration for the test run that produced it, got %s",
+			c.profilePath, elapsed)
+	}
+	if err := c.verifyProfile(path, saved, found); err != nil {
+		return Result{}, err
+	}
+
+	// The package times belong to the run the fingerprint records, so a
+	// --coverage-elapsed that stands in for its duration stands in for them too.
+	var pkgElapsed map[string]time.Duration
+	if c.profileElapsed == "" {
+		if pkgElapsed, err = saved.packageElapsed(); err != nil {
+			return Result{}, fmt.Errorf("coverage profile %q: %w", c.profilePath, err)
+		}
+	}
+	if len(pkgElapsed) == 0 {
+		why := "it was not saved by this version of Gremlins"
+		if c.profileElapsed != "" {
+			why = "--coverage-elapsed stands in for them"
+		}
+		log.Infof("Coverage profile %s brings no package test times (%s): every mutant uses the whole run's timeout\n",
+			c.profilePath, why)
+	}
+
+	log.Infof("Reusing coverage profile %s (test run took %s)\n", c.profilePath, elapsed)
+	_ = os.Chdir(c.mod.Root)
+	// Still needed: the profile spares us the coverage run, not the mutant
+	// test runs, which build against the module dependencies.
+	if err := c.downloadModules(); err != nil {
+		return Result{}, fmt.Errorf("impossible to download modules: %w", err)
+	}
+
+	profile, err := c.profileFrom(path)
+	if err != nil {
+		return Result{}, fmt.Errorf("an error occurred while reading coverage profile %q: %w", c.profilePath, err)
+	}
+
+	var unverified string
+	if !found {
+		unverified = "the reused coverage profile has no Gremlins fingerprint"
+	}
+
+	return Result{Profile: profile, PackageElapsed: pkgElapsed, Elapsed: elapsed, BaselineUnverified: unverified}, nil
+}
+
+// verifyProfile refuses a profile saved from another tree or other settings.
+// A profile with no fingerprint is only checked against the tree: nothing
+// shows the suite was green when it was gathered.
+func (c *Coverage) verifyProfile(path string, saved fingerprint, found bool) error {
+	if !found {
+		if err := c.checkAgainstTree(path); err != nil {
+			return fmt.Errorf("coverage profile %q does not match the source: %w", c.profilePath, err)
+		}
+		log.Infof("Coverage profile %s has no Gremlins fingerprint: the baseline is not verified\n", c.profilePath)
+
+		return nil
+	}
+	current, err := c.currentFingerprint()
+	if err != nil {
+		return err
+	}
+	if saved.Tree != current.Tree || saved.Settings != current.Settings {
+		return fmt.Errorf("coverage profile %q: its fingerprint does not match this source tree and settings; gather it again", c.profilePath)
+	}
+
+	return nil
 }
 
 func (c *Coverage) profile() (Profile, error) {
-	cf, err := os.Open(c.filePath())
+	return c.profileFrom(c.filePath())
+}
+
+func (c *Coverage) profileFrom(path string) (Profile, error) {
+	// The path is the one the caller named on --coverage-profile, or the profile
+	// Gremlins just wrote itself. Opening the file the user asked for is the feature.
+	//nolint:gosec // G304: the profile path comes from configuration, not from input
+	cf, err := os.Open(path)
 	defer func(cf *os.File) {
 		_ = cf.Close()
 	}(cf)
@@ -135,14 +431,21 @@ func (c *Coverage) filePath() string {
 
 func (c *Coverage) downloadModules() error {
 	cmd := c.cmdContext("go", "mod", "download")
-	cmd.Stdout = os.Stdout
+	cmd.Stdout = os.Stderr
 	cmd.Stderr = os.Stderr
 
 	return cmd.Run()
 }
 
-func (c *Coverage) executeCoverage() (time.Duration, error) {
-	args := []string{"test"}
+func (c *Coverage) executeCoverage() (time.Duration, []byte, error) {
+	// This run is timed, and its duration is what every mutant's timeout is derived
+	// from. Go's test cache is a result cache: it keeps the pass/fail answer and
+	// discards the duration, so without -count=1 every run after the first measures a
+	// cache replay instead of the suite. -count=1 is the same single pass as the
+	// default; naming it makes the run ineligible for the cache. -json=false and
+	// -v=false keep, over a GOFLAGS that sets them, the text output in which
+	// go test drops a passing test's own lines.
+	args := []string{"test", "-count=1", "-json=false", "-v=false"}
 	if c.buildTags != "" {
 		args = append(args, "-tags", c.buildTags)
 	}
@@ -150,28 +453,41 @@ func (c *Coverage) executeCoverage() (time.Duration, error) {
 		args = append(args, "-coverpkg", c.coverPkg)
 	}
 
-	args = append(args, "-cover", "-coverprofile", c.filePath(), c.scanPath())
+	args = append(args, "-cover", "-coverprofile", c.filePath())
+	args = append(args, c.scanPath()...)
 	cmd := c.cmdContext("go", args...)
 
 	start := time.Now()
-	if out, err := cmd.CombinedOutput(); err != nil {
+	out, err := cmd.CombinedOutput()
+	if err != nil {
 		log.Infof("\n%s\n", string(out))
 
-		return 0, err
+		return 0, nil, err
 	}
 
-	return time.Since(start), nil
+	return time.Since(start), out, nil
 }
 
-func (c *Coverage) scanPath() string {
-	path := "./..."
-	if !c.integrationMode {
-		if c.mod.CallingDir != "." {
-			path = fmt.Sprintf("./%s/...", c.mod.CallingDir)
+func (c *Coverage) scanPath() []string {
+	if c.integrationMode {
+		return []string{"./..."}
+	}
+	if len(c.packages) > 0 {
+		paths := make([]string, 0, len(c.packages))
+		for _, dir := range c.packages {
+			if dir == "." {
+				paths = append(paths, ".")
+
+				continue
+			}
+			// Go patterns are slash-separated on every platform.
+			paths = append(paths, "./"+filepath.ToSlash(dir))
 		}
+
+		return paths
 	}
 
-	return path
+	return c.mod.Patterns()
 }
 
 func (c *Coverage) parse(data io.Reader) (Profile, error) {
@@ -200,8 +516,8 @@ func (c *Coverage) parse(data io.Reader) (Profile, error) {
 }
 
 func (c *Coverage) removeModuleFromPath(p *cover.Profile) string {
-	path := strings.ReplaceAll(p.FileName, c.mod.Name+"/", "")
+	path := strings.TrimPrefix(p.FileName, c.mod.Name+"/")
 	path, _ = filepath.Rel(c.mod.CallingDir, path)
 
-	return path
+	return filepath.ToSlash(path) // fs.WalkDir names use forward slashes, also on Windows
 }

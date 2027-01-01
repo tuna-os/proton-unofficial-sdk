@@ -21,11 +21,15 @@ import (
 	"context"
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/parser"
 	"go/token"
+	"io"
 	"io/fs"
 	"os"
+	pathpkg "path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -39,6 +43,7 @@ import (
 
 	"github.com/go-gremlins/gremlins/internal/configuration"
 	"github.com/go-gremlins/gremlins/internal/gomodule"
+	"github.com/go-gremlins/gremlins/internal/log"
 )
 
 // Engine is the "engine" that performs the mutation testing.
@@ -52,6 +57,13 @@ type Engine struct {
 	mutantStream chan mutator.Mutator
 	module       gomodule.GoModule
 	logger       report.MutantLogger
+	// build decides which files the go command compiles here; the others are not mutated.
+	build build.Context
+	// mutantIDs, when set, restricts the run to the mutants with these IDs.
+	mutantIDs []string
+	// viability, when set, drops the mutants the compiler would reject.
+	viability Viability
+	progress  Progress
 }
 
 // CodeData is used to check if the mutant should be executed.
@@ -69,13 +81,17 @@ type Option func(m Engine) Engine
 // It gets a fs.FS on which to perform the analysis, a CodeData to
 // check if the mutants are executable and a sets of Option.
 func New(mod gomodule.GoModule, codeData CodeData, jDealer ExecutorDealer, opts ...Option) Engine {
-	dirFS := os.DirFS(filepath.Join(mod.Root, mod.CallingDir))
+	dir := filepath.Join(mod.Root, mod.CallingDir)
+	tags := configuration.Get[string](configuration.UnleashTagsKey)
 	mut := Engine{
-		module:   mod,
-		jDealer:  jDealer,
-		codeData: codeData,
-		fs:       dirFS,
-		logger:   report.NewLogger(),
+		module:    mod,
+		jDealer:   jDealer,
+		codeData:  codeData,
+		fs:        os.DirFS(dir),
+		logger:    report.NewLogger(),
+		build:     buildContext(tags),
+		viability: NewTypeViability(dir, tags),
+		progress:  noProgress{},
 	}
 	for _, opt := range opts {
 		mut = opt(mut)
@@ -93,90 +109,398 @@ func WithDirFs(dirFS fs.FS) Option {
 	}
 }
 
-// Run executes the mutation testing.
-//
-// It walks the fs.FS provided and checks every .go file which is not a test.
-// For each file it will scan for tokenMutations and gather all the mutants found.
-func (mu *Engine) Run(ctx context.Context) report.Results {
+// WithMutantIDs restricts the run to the mutants with the given IDs.
+func WithMutantIDs(ids ...string) Option {
+	return func(m Engine) Engine {
+		m.mutantIDs = ids
+
+		return m
+	}
+}
+
+// WithViability overrides the Viability asked before a mutant is emitted; nil
+// emits every mutant the token table maps.
+func WithViability(v Viability) Option {
+	return func(m Engine) Engine {
+		m.viability = v
+
+		return m
+	}
+}
+
+// WithProgress reports to p the mutants the run will test and each verdict.
+func WithProgress(p Progress) Option {
+	return func(m Engine) Engine {
+		m.progress = p
+
+		return m
+	}
+}
+
+// Discover lists the mutants found, without testing them. The error is why
+// the root could not be walked.
+func (mu *Engine) Discover() ([]mutator.Mutator, error) {
 	mu.mutantStream = make(chan mutator.Mutator)
+	walkErr := make(chan error, 1)
 	go func() {
 		defer close(mu.mutantStream)
-		_ = fs.WalkDir(mu.fs, ".", func(path string, _ fs.DirEntry, _ error) error {
-			isGoCode := filepath.Ext(path) == ".go" && !strings.HasSuffix(path, "_test.go")
+		_, err := mu.walk()
+		walkErr <- err
+	}()
+	var mutants []mutator.Mutator
+	for m := range mu.mutantStream {
+		mutants = append(mutants, m)
+	}
 
-			if isGoCode && !mu.codeData.Exclusion.IsFileExcluded(path) {
-				mu.runOnFile(path)
-			}
+	return mutants, <-walkErr
+}
 
-			return nil
-		})
+// Run executes the mutation testing.
+//
+// It walks the fs.FS provided and checks every .go file which is not a test,
+// except for files in testdata and vendor directories, in directories whose
+// names start with "." or "_", and in nested modules (directories with their
+// own go.mod). For each file it will scan for tokenMutations and gather all
+// the mutants found.
+func (mu *Engine) Run(ctx context.Context) report.Results {
+	mu.mutantStream = make(chan mutator.Mutator)
+	type walkResult struct {
+		files map[string]bool
+		err   error
+	}
+	walked := make(chan walkResult, 1)
+	go func() {
+		defer close(mu.mutantStream)
+		files, err := mu.walk()
+		walked <- walkResult{files: files, err: err}
 	}()
 
 	start := time.Now()
 	res := mu.executeTests(ctx)
+	select {
+	case w := <-walked:
+		res.DiffUnmatched, res.WalkErr = mu.diffUnmatched(w.files), w.err
+		res.DiffFiles = mu.diffFiles(w.files)
+	default: // cancelled before the walk finished
+	}
 	res.Elapsed = time.Since(start)
 	res.Module = mu.module.Name
+	res.CallingDir = mu.module.CallingDir
 
 	return res
 }
 
-func (mu *Engine) runOnFile(fileName string) {
-	src, _ := mu.fs.Open(fileName)
-	set := token.NewFileSet()
-	file, _ := parser.ParseFile(set, fileName, src, parser.ParseComments)
-	_ = src.Close()
+// walk sends the mutants of every file the run covers and returns the Go
+// files it walked. A directory it can't read is logged and passed over; the
+// root failing is returned, since then nothing was looked at.
+func (mu *Engine) walk() (map[string]bool, error) {
+	walked := map[string]bool{}
+	err := fs.WalkDir(mu.fs, ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if path == "." {
+				return err
+			}
+			log.Errorf("could not read %s, skipping it: %v\n", path, err)
 
-	ast.Inspect(file, func(node ast.Node) bool {
-		n, ok := NewTokenNode(node)
-		if !ok {
-			return true
+			return nil
 		}
-		mu.findMutations(fileName, set, file, n)
+		if d != nil && d.IsDir() && (isSkippedDir(mu.fs, path, d) || !mu.module.Reaches(path)) {
+			return fs.SkipDir
+		}
+		isGoCode := filepath.Ext(path) == ".go" && !strings.HasSuffix(path, "_test.go")
+		if isGoCode {
+			walked[path] = true
+		}
 
-		return true
+		if isGoCode && mu.module.Covers(path) && !mu.codeData.Exclusion.IsFileExcluded(path) && mu.builds(path) {
+			mu.runOnFile(path)
+		}
+
+		return nil
 	})
+
+	return walked, err
 }
 
-func (mu *Engine) findMutations(fileName string, set *token.FileSet, file *ast.File, node *NodeToken) {
-	mutantTypes, ok := TokenMutantType[node.Tok()]
+// isSkippedDir reports whether dir holds code that is not the module's own:
+// testdata routinely holds intentionally malformed Go fixtures, and vendor
+// holds third-party code. The go command's ./... skips both as well, along
+// with directories whose names start with "." or "_", and nested modules
+// (directories with their own go.mod). The root "." itself is never skipped.
+func isSkippedDir(fsys fs.FS, path string, d fs.DirEntry) bool {
+	if path == "." {
+		return false
+	}
+	name := d.Name()
+	if name == "testdata" || name == "vendor" ||
+		strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
+		return true
+	}
+	if info, err := fs.Stat(fsys, pathpkg.Join(path, "go.mod")); err == nil && !info.IsDir() {
+		return true
+	}
+
+	return false
+}
+
+// diffUnmatched returns the Go files the diff changed when none of them was
+// walked, which means the diff's paths and the run's do not meet.
+func (mu *Engine) diffUnmatched(walked map[string]bool) []string {
+	changed := mu.codeData.Diff.ChangedGoFiles()
+	for _, name := range changed {
+		if walked[name] {
+			return nil
+		}
+	}
+
+	return changed
+}
+
+// diffFiles lists the Go files the diff changed, with their changed lines.
+func (mu *Engine) diffFiles(walked map[string]bool) []report.DiffFile {
+	var files []report.DiffFile
+	for _, name := range mu.codeData.Diff.ChangedGoFiles() {
+		f := report.DiffFile{Name: name, Walked: walked[name]}
+		for _, c := range mu.codeData.Diff[diff.FileName(name)] {
+			f.Changes = append(f.Changes, [2]int{c.StartLine, c.EndLine})
+		}
+		files = append(files, f)
+	}
+
+	return files
+}
+
+// buildContext is go/build's default context (GOOS, GOARCH, cgo) plus the
+// run's comma-separated --tags.
+func buildContext(tags string) build.Context {
+	ctx := build.Default
+	ctx.BuildTags = strings.FieldsFunc(tags, func(r rune) bool { return r == ',' || r == ' ' })
+
+	return ctx
+}
+
+// builds reports whether the go command compiles path (slash-separated, in
+// the engine's fs.FS) on this platform with the run's tags. A file whose
+// header cannot be read is kept.
+func (mu *Engine) builds(path string) bool {
+	ctx := mu.build
+	ctx.JoinPath = pathpkg.Join
+	ctx.OpenFile = func(p string) (io.ReadCloser, error) { return mu.fs.Open(p) }
+	ok, err := ctx.MatchFile(pathpkg.Dir(path), pathpkg.Base(path))
+	if err != nil {
+		return true
+	}
+
+	return ok
+}
+
+func (mu *Engine) runOnFile(fileName string) {
+	idPath := filepath.ToSlash(filepath.Join(mu.module.CallingDir, fileName))
+	if len(mu.mutantIDs) > 0 && !slices.ContainsFunc(mu.mutantIDs, func(id string) bool {
+		return strings.HasPrefix(id, idPath+":")
+	}) {
+		return
+	}
+	src, err := mu.fs.Open(fileName)
+	if err != nil {
+		log.Errorf("could not open %s, skipping: %v\n", fileName, err)
+
+		return
+	}
+	set := token.NewFileSet()
+	file, err := parser.ParseFile(set, fileName, src, parser.ParseComments)
+	_ = src.Close()
+	if file == nil {
+		// ParseFile returns a partial AST for recoverable syntax errors; a nil
+		// file means the source was too broken to produce anything.
+		log.Errorf("could not parse %s, skipping: %v\n", fileName, err)
+
+		return
+	}
+
+	evaluated := append(evaluatedCases(set, file, mu.codeData.Cov), funcLitGaps(set, file, mu.codeData.Cov)...)
+	// Package-level declarations run when the package is initialised, before any of its tests.
+	if mu.packageTested(fileName) {
+		evaluated = append(evaluated, outsideFuncs(file)...)
+	}
+	reasons := coverageReasons(set, file, mu.codeData.Cov)
+	directives := buildDirectiveIndex(set, file)
+	ids := newMutantIDs(idPath)
+
+	skip := map[ast.Node]bool{}
+	for _, scope := range declScopes(file) {
+		ids.decl = scope.name
+		ast.Inspect(scope.node, func(node ast.Node) bool {
+			if skip[node] {
+				return false
+			}
+			for _, e := range typeSetExprs(node) {
+				skip[e] = true
+			}
+			for _, b := range tailBranches(node) {
+				skip[b] = true
+			}
+			n, ok := NewTokenNode(node)
+			if !ok {
+				return true
+			}
+			mu.findMutations(fileName, set, file, n, evaluated, reasons, directives, ids)
+
+			return true
+		})
+	}
+}
+
+// packageTested reports whether the tests of fileName's package ran: the package has a test file
+// that builds, or the coverage profile shows some of its code ran.
+func (mu *Engine) packageTested(fileName string) bool {
+	dir := pathpkg.Dir(fileName)
+	entries, _ := fs.ReadDir(mu.fs, dir)
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), "_test.go") && mu.builds(pathpkg.Join(dir, e.Name())) {
+			return true
+		}
+	}
+	for f := range mu.codeData.Cov {
+		if pathpkg.Dir(f) == dir {
+			return true
+		}
+	}
+
+	return false
+}
+
+// typeSetExprs returns the expressions under node that denote type sets: the embedded elements of
+// an interface and the constraints of type parameters. In them `|` is a type union, never a value
+// operator, so mutating it can only produce a mutant that does not compile.
+func typeSetExprs(node ast.Node) []ast.Expr {
+	switch n := node.(type) {
+	case *ast.InterfaceType:
+		return embeddedTypes(n.Methods)
+	case *ast.FuncType:
+		return fieldTypes(n.TypeParams)
+	case *ast.TypeSpec:
+		return fieldTypes(n.TypeParams)
+	default:
+		return nil
+	}
+}
+
+// embeddedTypes skips named fields, which in an interface are methods whose signatures may hold
+// real constant expressions.
+func embeddedTypes(fields *ast.FieldList) []ast.Expr {
+	var types []ast.Expr
+	for _, f := range fields.List {
+		if len(f.Names) == 0 {
+			types = append(types, f.Type)
+		}
+	}
+
+	return types
+}
+
+func fieldTypes(fields *ast.FieldList) []ast.Expr {
+	if fields == nil {
+		return nil
+	}
+	types := make([]ast.Expr, 0, len(fields.List))
+	for _, f := range fields.List {
+		types = append(types, f.Type)
+	}
+
+	return types
+}
+
+func (mu *Engine) findMutations(fileName string, set *token.FileSet, file *ast.File, node *NodeToken, evaluated []span, reasons []reasonSpan, directives *directiveIndex, ids *mutantIDs) {
+	mutantTypes, ok := MutantTypesFor(node)
 	if !ok {
 		return
 	}
 
-	pkg := mu.pkgName(fileName, file.Name.Name)
+	pkg := mu.pkgName(fileName)
+	pos := set.Position(node.TokPos)
+	// Read before the first mutant is sent: a worker may then mutate the token.
+	tok := node.Tok()
 	for _, mt := range mutantTypes {
-		if !configuration.Get[bool](configuration.MutantTypeEnabledKey(mt)) {
+		if !configuration.Get[bool](configuration.MutantTypeEnabledKey(mt)) || !node.fits(mt) {
 			continue
 		}
 		mutantType := mt
 		tm := NewTokenMutant(pkg, set, file, node)
 		tm.SetType(mutantType)
-		tm.SetStatus(mu.mutationStatus(set.Position(node.TokPos)))
+		tm.SetID(ids.next(mutantType))
+		tm.SetFunction(ids.decl)
+		if len(mu.mutantIDs) > 0 && !slices.Contains(mu.mutantIDs, tm.ID()) {
+			continue
+		}
+		if note, ok := directives.suppression(pos, mutantType); ok {
+			tm.SetStatus(mutator.Skipped)
+			tm.SetOutcome(mutator.Outcome{Reason: mutator.ReasonSuppressed, Detail: note})
+		} else {
+			// A selected mutant with no coverage to consult is tested.
+			unknown := mu.mutantIDs != nil && mu.codeData.Cov == nil
+			tm.SetStatus(mu.mutationStatus(pos, unknown || inSpans(evaluated, node.TokPos)))
+			if tm.Status() == mutator.Skipped {
+				tm.SetOutcome(mutator.Outcome{Reason: mutator.ReasonNotInDiff})
+			}
+		}
+		if !mu.viable(tm.Status(), pos, tok, mt) {
+			continue
+		}
+		if tm.Status() == mutator.NotCovered {
+			tm.SetCoverageReason(coverageReason(reasons, node.TokPos))
+		}
 
 		mu.mutantStream <- tm
 	}
 }
 
-func (mu *Engine) pkgName(fileName, fPkg string) string {
-	var pkg string
-	fn := fmt.Sprintf("%s/%s", mu.module.CallingDir, fileName)
-	p := filepath.Dir(fn)
-	for {
-		if strings.HasSuffix(p, fPkg) {
-			pkg = fmt.Sprintf("%s/%s", mu.module.Name, p)
-
-			break
-		}
-		d := filepath.Dir(p)
-		if d == p {
-			pkg = mu.module.Name
-
-			break
-		}
-		p = d
+// viable reports whether applying mt to tok at pos yields legal Go. A skipped
+// mutant (outside the diff, say) is not asked about, as the check type-checks
+// a whole package; nor is one the run selected by ID: the compiler judges it.
+// Nor is a mutation that always compiles where its token did.
+func (mu *Engine) viable(status mutator.Status, pos token.Position, tok token.Token, mt mutator.Type) bool {
+	if mu.viability == nil || status == mutator.Skipped || len(mu.mutantIDs) > 0 || !mayNotCompile(mt, tok) {
+		return true
 	}
 
-	return normalisePkgPath(pkg)
+	return mu.viability.Viable(pos, tokenMutations[mt][tok])
+}
+
+// mayNotCompile reports whether mt can turn tok into code the compiler rejects:
+// arithmetic on strings or on a constant later divided by, an assignment
+// operator on strings, a break or continue moved out of its place, and a shift
+// that overflows a constant or a shift assignment whose count has another type.
+// Every other mutation swaps an operator for one defined on the same operands.
+func mayNotCompile(mt mutator.Type, tok token.Token) bool {
+	switch mt {
+	case mutator.ArithmeticBase, mutator.InvertAssignments, mutator.InvertLoopCtrl:
+		return true
+	case mutator.InvertBitwise:
+		return tok == token.SHL || tok == token.SHR
+	case mutator.RemoveSelfAssignments:
+		return tok == token.SHL_ASSIGN || tok == token.SHR_ASSIGN
+	case mutator.ConditionalsBoundary, mutator.ConditionalsNegation, mutator.IncrementDecrement,
+		mutator.InvertBitwiseAssignments, mutator.InvertLogical, mutator.InvertNegatives:
+		return false
+	}
+
+	return false
+}
+
+// pkgName is the import path of the package fileName (relative to the calling directory)
+// belongs to: the module name plus the file's directory relative to the module root. The
+// package clause is not consulted, because an import path never depends on the package name:
+// walking up the directories for one ending in the package name sent every `package main`
+// (and every package named unlike its directory) to the module root, whose tests then ran in
+// place of the mutated package's and reported each mutant as killed.
+func (mu *Engine) pkgName(fileName string) string {
+	dir := filepath.Dir(filepath.Join(mu.module.CallingDir, fileName))
+	if dir == "." {
+		return mu.module.Name
+	}
+
+	return normalisePkgPath(mu.module.Name + "/" + dir)
 }
 
 func normalisePkgPath(pkg string) string {
@@ -185,10 +509,10 @@ func normalisePkgPath(pkg string) string {
 	return strings.ReplaceAll(pkg, sep, "/")
 }
 
-func (mu *Engine) mutationStatus(pos token.Position) mutator.Status {
+func (mu *Engine) mutationStatus(pos token.Position, evaluated bool) mutator.Status {
 	var status mutator.Status
 
-	if mu.codeData.Cov.IsCovered(pos) {
+	if evaluated || mu.codeData.Cov.IsCovered(pos) {
 		status = mutator.Runnable
 	}
 
@@ -199,9 +523,42 @@ func (mu *Engine) mutationStatus(pos token.Position) mutator.Status {
 	return status
 }
 
+// firstRunShortener is an ExecutorDealer that can shorten each mutant's first
+// run when a TIMED OUT mutant is run again.
+type firstRunShortener interface {
+	ShortenFirstRuns()
+}
+
+// The run looks for the method with a type assertion, so a changed receiver
+// would turn the shortening off without a compile error.
+var _ firstRunShortener = (*MutantExecutorDealer)(nil)
+
+// poolName names the workers that test mutants.
+const poolName = "mutator"
+
 func (mu *Engine) executeTests(ctx context.Context) report.Results {
-	pool := workerpool.Initialize("mutator")
+	queue := mu.walkAhead()
+	newExecutor := mu.jDealer.NewExecutor
+	s, ok := mu.jDealer.(schemaDealer)
+	if ok && s.schemataOn() {
+		// The schema build needs every mutant before any of them runs.
+		all, done := queue.drain(ctx)
+		if !done {
+			return results(nil)
+		}
+		newExecutor = s.schemaExecutors(ctx, all)
+		queue = closedQueue(all)
+	}
+	pool := workerpool.Initialize(poolName)
 	pool.Start()
+
+	// A mutant that ran with no other beside it, with one worker or under
+	// --mutant, would only repeat its run.
+	retry := configuration.Get[bool](configuration.UnleashRetryTimedOutKey) &&
+		pool.ActiveWorkers() > 1 && len(mu.mutantIDs) == 0
+	if s, ok := mu.jDealer.(firstRunShortener); ok && retry {
+		s.ShortenFirstRuns()
+	}
 
 	var mutants []mutator.Mutator
 	outCh := make(chan mutator.Mutator)
@@ -209,7 +566,11 @@ func (mu *Engine) executeTests(ctx context.Context) report.Results {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		for mut := range mu.mutantStream {
+		for {
+			mut, more := queue.pop()
+			if !more {
+				break
+			}
 			ok := checkDone(ctx)
 			if !ok {
 				pool.Stop()
@@ -217,7 +578,7 @@ func (mu *Engine) executeTests(ctx context.Context) report.Results {
 				break
 			}
 			wg.Add(1)
-			pool.AppendExecutor(mu.jDealer.NewExecutor(mut, outCh, wg))
+			pool.AppendExecutor(newExecutor(mut, outCh, wg))
 		}
 	}()
 
@@ -226,12 +587,135 @@ func (mu *Engine) executeTests(ctx context.Context) report.Results {
 		close(outCh)
 	}()
 
+	var timedOut []mutator.Mutator
 	for m := range outCh {
+		if retry && (m.Status() == mutator.TimedOut || m.Status() == mutator.RunTimedOut) {
+			timedOut = append(timedOut, m)
+
+			continue
+		}
+		mu.progress.Judged(m)
 		mu.logger.Mutant(m)
 		mutants = append(mutants, m)
 	}
+	mu.retryAlone(ctx, timedOut, newExecutor)
+	if ok {
+		if line := s.schemaSummary(); line != "" {
+			log.Infoln(line)
+		}
+	}
 
-	return results(mutants)
+	res := results(append(mutants, timedOut...))
+	res.Workers = pool.ActiveWorkers()
+
+	return res
+}
+
+// retryAlone runs each TIMED OUT or RUN TIMED OUT mutant once more, one at a
+// time, now that no other mutant is running, and keeps that run's verdict. An
+// interrupted run keeps the first.
+func (mu *Engine) retryAlone(ctx context.Context, timedOut []mutator.Mutator, newExecutor newExecutorFunc) {
+	if len(timedOut) == 0 {
+		return
+	}
+	log.Infof("Running %d timed-out mutant(s) again, one at a time\n", len(timedOut))
+	// Worker 0 of the pool, so the retry reuses its working directory.
+	worker := workerpool.NewWorker(0, poolName)
+	for _, m := range timedOut {
+		if checkDone(ctx) {
+			first, firstOutcome := m.Status(), m.Outcome()
+			out := make(chan mutator.Mutator, 1)
+			wg := &sync.WaitGroup{}
+			wg.Add(1)
+			newExecutor(m, out, wg).Start(worker)
+			if m.Status() == mutator.Skipped {
+				m.SetStatus(first)
+				m.SetOutcome(firstOutcome)
+			} else {
+				m.SetRetried(true)
+			}
+		}
+		mu.progress.Judged(m)
+		mu.logger.Mutant(m)
+	}
+}
+
+// walkAhead drains the walk into a queue as fast as it finds mutants, so the
+// progress total is known early instead of growing as workers free up.
+func (mu *Engine) walkAhead() *mutantQueue {
+	q := &mutantQueue{cond: sync.NewCond(&sync.Mutex{})}
+	go func() {
+		defer q.close()
+		for m := range mu.mutantStream {
+			if m.Status() == mutator.Runnable {
+				mu.progress.Found(m)
+			}
+			q.push(m)
+		}
+	}()
+
+	return q
+}
+
+// mutantQueue is an unbounded FIFO: pushing never blocks.
+type mutantQueue struct {
+	cond    *sync.Cond
+	mutants []mutator.Mutator
+	closed  bool
+}
+
+func (q *mutantQueue) push(m mutator.Mutator) {
+	q.cond.L.Lock()
+	q.mutants = append(q.mutants, m)
+	q.cond.L.Unlock()
+	q.cond.Signal()
+}
+
+func (q *mutantQueue) close() {
+	q.cond.L.Lock()
+	q.closed = true
+	q.cond.L.Unlock()
+	q.cond.Signal()
+}
+
+// closedQueue is a closed queue holding mutants, in order.
+func closedQueue(mutants []mutator.Mutator) *mutantQueue {
+	return &mutantQueue{cond: sync.NewCond(&sync.Mutex{}), mutants: mutants, closed: true}
+}
+
+// drain waits for every mutant of the queue, and reports false, without
+// waiting for the rest, if ctx ends first: the walk does not watch ctx.
+func (q *mutantQueue) drain(ctx context.Context) ([]mutator.Mutator, bool) {
+	done := make(chan []mutator.Mutator, 1)
+	go func() {
+		var all []mutator.Mutator
+		for m, more := q.pop(); more; m, more = q.pop() {
+			all = append(all, m)
+		}
+		done <- all
+	}()
+	select {
+	case all := <-done:
+		return all, true
+	case <-ctx.Done():
+		return nil, false
+	}
+}
+
+// pop waits for the next mutant; false means the queue is closed and empty.
+func (q *mutantQueue) pop() (mutator.Mutator, bool) {
+	q.cond.L.Lock()
+	defer q.cond.L.Unlock()
+	for len(q.mutants) == 0 && !q.closed {
+		q.cond.Wait()
+	}
+	if len(q.mutants) == 0 {
+		return nil, false
+	}
+	m := q.mutants[0]
+	q.mutants = q.mutants[1:]
+
+	return m, true
 }
 
 func checkDone(ctx context.Context) bool {
