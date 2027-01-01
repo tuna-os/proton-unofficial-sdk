@@ -27,7 +27,10 @@ import (
 	"github.com/go-gremlins/gremlins/internal/configuration"
 )
 
-var fgRed = color.New(color.FgRed).SprintFunc()
+var (
+	fgRed    = color.New(color.FgRed).SprintFunc()
+	fgYellow = color.New(color.FgYellow).SprintFunc()
+)
 
 var mutex = &sync.Mutex{}
 var instance *log
@@ -51,6 +54,36 @@ func Init(out, eOut io.Writer) {
 	}
 }
 
+// InfoToErr sends information to the error writer too, which leaves the
+// standard output to a report written there.
+func InfoToErr() {
+	mutex.Lock()
+	defer mutex.Unlock()
+	if instance != nil {
+		instance.out = instance.eOut
+	}
+}
+
+// Redirect passes both current writers of the initialised logger (whichever
+// InfoToErr chose) through wrap and returns a function that puts the previous
+// ones back. It does nothing, and neither does
+// the returned function, when the logger isn't initialised.
+func Redirect(wrap func(io.Writer) io.Writer) func() {
+	mutex.Lock()
+	defer mutex.Unlock()
+	if instance == nil {
+		return func() {}
+	}
+	prevOut, prevEOut := instance.out, instance.eOut
+	instance.out, instance.eOut = wrap(prevOut), wrap(prevEOut)
+
+	return func() {
+		mutex.Lock()
+		defer mutex.Unlock()
+		instance.out, instance.eOut = prevOut, prevEOut
+	}
+}
+
 // Reset removes the current log instance.
 func Reset() {
 	instance = nil
@@ -70,6 +103,15 @@ func Infoln(a any) {
 		return
 	}
 	instance.writeln(a)
+}
+
+// Warnf logs a warning using format. It goes to the error writer, so it never
+// mixes with a report on the standard output, and is suppressed when silent.
+func Warnf(f string, args ...any) {
+	if instance == nil || configuration.Get[bool](configuration.GremlinsSilentKey) {
+		return
+	}
+	instance.eWritef("%s: %s", fgYellow("WARNING"), fmt.Sprintf(f, args...))
 }
 
 // Errorf logs an error using format.
@@ -95,24 +137,37 @@ type log struct {
 	eOut io.Writer
 }
 
+// writers reads them under the mutex because Redirect may swap them while
+// other goroutines log; the writes themselves happen outside it.
+func (l *log) writers() (io.Writer, io.Writer) {
+	mutex.Lock()
+	defer mutex.Unlock()
+
+	return l.out, l.eOut
+}
+
 func (l *log) writef(f string, args ...any) {
 	if configuration.Get[bool]("silent") {
 		return
 	}
-	_, _ = fmt.Fprintf(l.out, f, args...)
+	out, _ := l.writers()
+	_, _ = fmt.Fprintf(out, f, args...)
 }
 
 func (l *log) writeln(a any) {
 	if configuration.Get[bool]("silent") {
 		return
 	}
-	_, _ = fmt.Fprintln(l.out, a)
+	out, _ := l.writers()
+	_, _ = fmt.Fprintln(out, a)
 }
 
 func (l *log) eWritef(f string, args ...any) {
-	_, _ = fmt.Fprintf(l.eOut, f, args...)
+	_, eOut := l.writers()
+	_, _ = fmt.Fprintf(eOut, f, args...)
 }
 
 func (l *log) eWriteln(a any) {
-	_, _ = fmt.Fprintln(l.eOut, a)
+	_, eOut := l.writers()
+	_, _ = fmt.Fprintln(eOut, a)
 }
