@@ -35,6 +35,28 @@ func checkLines(t *testing.T, lines []contentLine) {
 	}
 }
 
+func TestSplitContentLines(t *testing.T) {
+	for _, test := range []struct {
+		input string
+		want  []string
+	}{
+		{input: "A:b\n\n c:d", want: []string{"A:b", "C:d"}},
+		{input: "A:b\r\n\r\n  c", want: []string{"A:b", "c"}},
+	} {
+		lines, ok := splitContentLines(test.input)
+		if !ok {
+			t.Fatalf("splitContentLines(%q) failed", test.input)
+		}
+		got := make([]string, len(lines))
+		for i, line := range lines {
+			got[i] = line.String()
+		}
+		if !slices.Equal(got, test.want) {
+			t.Errorf("splitContentLines(%q) = %q, want %q", test.input, got, test.want)
+		}
+	}
+}
+
 func FuzzContentLines(f *testing.F) {
 	for _, seed := range []string{
 		"", "FN:Ada", "item1.EMAIL;PREF=1:a@example.org", "A;B=\"x:y\";C=d:v\r\n  folded\r\n", "NOTE:" + strings.Repeat("é ", 100),

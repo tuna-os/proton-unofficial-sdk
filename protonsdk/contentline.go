@@ -71,15 +71,18 @@ func parseContentLines(text string) (lines []contentLine, malformed int, ok bool
 func splitContentLines(text string) ([]contentLine, bool) {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	var logical []*strings.Builder
+	afterBlank := false
 	for physical := range strings.SplitSeq(text, "\n") {
+		if strings.TrimSpace(physical) == "" {
+			afterBlank = true
+			continue
+		}
 		isFold := strings.HasPrefix(physical, " ") || strings.HasPrefix(physical, "\t")
-		if isFold && len(logical) > 0 {
+		if isFold && len(logical) > 0 && !afterBlank {
 			logical[len(logical)-1].WriteString("\r\n" + physical)
 			continue
 		}
-		if strings.TrimSpace(physical) == "" {
-			continue
-		}
+		afterBlank = false
 		if len(logical) == maxContentLines {
 			return nil, false
 		}
