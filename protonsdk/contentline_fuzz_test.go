@@ -37,11 +37,16 @@ func checkLines(t *testing.T, lines []contentLine) {
 
 func TestSplitContentLines(t *testing.T) {
 	for _, test := range []struct {
-		input string
-		want  []string
+		input   string
+		want    []string
+		wantRaw []string
 	}{
 		{input: "A:b\n\n c:d", want: []string{"A:b", "C:d"}},
 		{input: "A:b\r\n\r\n  c", want: []string{"A:b", "c"}},
+		{input: "A:b\r\n \r\n c:d", want: []string{"A:bc:d"}},
+		{input: "A:b\r\n c\r\n \r\n d", want: []string{"A:bcd"}},
+		{input: "A:b\r\n\t\r\n\tc", want: []string{"A:bc"}},
+		{input: "A:b\n \n", want: []string{"A:b"}, wantRaw: []string{"A:b\r\n "}},
 	} {
 		lines, ok := splitContentLines(test.input)
 		if !ok {
@@ -53,6 +58,15 @@ func TestSplitContentLines(t *testing.T) {
 		}
 		if !slices.Equal(got, test.want) {
 			t.Errorf("splitContentLines(%q) = %q, want %q", test.input, got, test.want)
+		}
+		if test.wantRaw != nil {
+			raw := make([]string, len(lines))
+			for i, line := range lines {
+				raw[i] = line.raw
+			}
+			if !slices.Equal(raw, test.wantRaw) {
+				t.Errorf("splitContentLines(%q) raw = %q, want %q", test.input, raw, test.wantRaw)
+			}
 		}
 	}
 }
